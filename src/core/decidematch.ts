@@ -19,6 +19,16 @@ const YES = new Set(['yes', 'yeah', 'yep', 'yup', 'sure']);
 const NO = new Set(['no', 'nope', 'nah']);
 /** How many other words may sit between a label's words ("once, then email"). */
 const GAP = 2;
+/** Words that say no to what they stand with ("not production"). "Don't" splits into "don", "t"; a transcript may also lose its apostrophe. */
+const NOT = new Set(['no', 'nope', 'nah', 'not', 'never', 'without', 'neither', 'nor', 'cannot', 'dont', 'cant', 'wont']);
+
+const saysNo = (w: string[]) => w.some((x, i) => NOT.has(x) || (x === 't' && i > 0) || (x === 'but' && ['anything', 'everything', 'all'].includes(w[i - 1])));
+const takesBack = (w: string[]) => w.some((x, i) => x === 'wait' || x === 'except' || (x === 'instead' && w[i + 1] === 'of'));
+
+/** The words around an answer say no to it, or take it back. "No, don't" agrees with an answer that is itself a no. */
+export function turnsRound(around: string[], answer: string[]): boolean {
+  return takesBack(around) || (saysNo(around) && !saysNo(answer));
+}
 
 /** Lower case words: "&" and "+" read as "and", everything else that isn't a letter or digit splits. */
 export function words(s: string): string[] {
@@ -44,6 +54,8 @@ function needed(label: string): string[] {
 interface Mention {
   start: number;
   end: number;
+  /** The places of the answer's own words; words in its gaps are not among them. */
+  own?: number[];
   /** A label heard: every (question, option) it names. */
   options?: { q: number; o: number }[];
   /** An option number or ordinal heard, 1-based. */
@@ -51,11 +63,12 @@ interface Mention {
 }
 
 /** Where `need` is heard in `said`, in order with at most GAP words between, from the earliest start. */
-function find(said: string[], need: string[]): { start: number; end: number }[] {
-  const out: { start: number; end: number }[] = [];
+function find(said: string[], need: string[]): { start: number; end: number; own: number[] }[] {
+  const out: { start: number; end: number; own: number[] }[] = [];
   for (let i = 0; i < said.length; i++) {
     if (said[i] !== need[0]) continue;
     let at = i;
+    const own = [i];
     let ok = true;
     for (const w of need.slice(1)) {
       let j = at + 1;
@@ -65,13 +78,15 @@ function find(said: string[], need: string[]): { start: number; end: number }[] 
         break;
       }
       at = j;
+      own.push(j);
     }
-    if (ok) out.push({ start: i, end: at });
+    if (ok) out.push({ start: i, end: at, own });
   }
   return out;
 }
 
-function mentions(text: string, questions: DecideQuestion[]): Mention[] {
+/** What the sentence names, and whether its other words turn that round. */
+function mentions(text: string, questions: DecideQuestion[]): { found: Mention[]; turned: boolean } {
   const raw = words(text);
   const said = raw.map(norm);
   const found: Mention[] = [];
@@ -110,7 +125,7 @@ function mentions(text: string, questions: DecideQuestion[]): Mention[] {
     });
     if (options.length) {
       take(i, i);
-      found.push({ start: i, end: i, options });
+      found.push({ start: i, end: i, own: [i], options });
     }
   }
   // Ordinals ("the second", "second one") and numbers (a digit, or "option two").
@@ -131,7 +146,12 @@ function mentions(text: string, questions: DecideQuestion[]): Mention[] {
       found.push({ start: i, end: i + 1, index: Number(NUMBER_WORDS[next]) });
     }
   }
-  return found.sort((a, b) => a.start - b.start);
+  found.sort((a, b) => a.start - b.start);
+  const own = new Set(found.flatMap((m) => m.own ?? []));
+  const around = raw.map((w, i) => (own.has(i) ? '' : w));
+  // A "not" in a label's gap counts too: "merge, but not now" is not "Merge now".
+  const turned = found.some((m) => turnsRound(around, (m.own ?? []).map((i) => raw[i])) || saysNo(around.slice(m.start, m.end + 1)));
+  return { found, turned };
 }
 
 /**
@@ -141,7 +161,14 @@ function mentions(text: string, questions: DecideQuestion[]): Mention[] {
  */
 export function matchAnswers(text: string, questions: DecideQuestion[], answered: boolean[]): Match {
   const touched = new Map<number, string[]>();
-  for (const m of mentions(text, questions)) {
+  const { found, turned } = mentions(text, questions);
+  if (turned) {
+    // It picks nothing. The words may still answer the question they were about, never another one.
+    const about = found.flatMap((m) => (m.options ? m.options.map((c) => c.q) : [answered.indexOf(false)]));
+    const q = about.find((i) => questions[i]?.other && !answered[i]);
+    return q === undefined ? { fills: [] } : { fills: [], other: { q, text: text.trim() } };
+  }
+  for (const m of found) {
     if (m.options) {
       const fresh = m.options.find((c) => !touched.has(c.q));
       const multi = m.options.find((c) => questions[c.q].multi && touched.has(c.q));
@@ -164,6 +191,8 @@ export function matchAnswers(text: string, questions: DecideQuestion[], answered
 }
 
 const LEAD = new Set(['ok', 'okay', 'yes', 'yeah', 'yep', 'sure', 'alright', 'right', 'so', 'um', 'uh', 'great', 'cool', 'fine']);
+/** Words that say nothing yet: alone they are no yes, and a sentence that ends on one isn't finished ("OK, so…"). */
+const PAUSE = new Set(['so', 'um', 'uh', 'er', 'erm', 'hm', 'hmm']);
 const TRAIL = new Set(['please', 'thanks', 'thank', 'you', 'now', 'then']);
 const APPROVALS = new Set(['approve', 'approved', 'approve it', 'approve that', 'approve this', 'i approve', 'go ahead', 'go for it', 'looks good', 'look good', 'lgtm', 'ship it', 'do it', 'sounds good', 'that works', 'all good', 'yes']);
 
@@ -172,12 +201,14 @@ export function isApproval(text: string): boolean {
   const w = words(text);
   let s = 0;
   let e = w.length;
-  let lead = false;
-  while (s < e && LEAD.has(w[s])) {
-    s++;
-    lead = true;
-  }
+  while (s < e && LEAD.has(w[s])) s++;
   while (e > s && TRAIL.has(w[e - 1])) e--;
   const core = w.slice(s, e).join(' ');
-  return core ? APPROVALS.has(core) : lead;
+  return core ? APPROVALS.has(core) : e > 0 && !PAUSE.has(w[e - 1]);
+}
+
+/** The words say nothing yet ("Um.", "OK, so…"): neither an approval nor a change, so the card stays and asks again. */
+export function isFiller(text: string): boolean {
+  const w = words(text);
+  return w.length > 0 && w.every((x) => LEAD.has(x) || TRAIL.has(x) || PAUSE.has(x)) && !isApproval(text);
 }

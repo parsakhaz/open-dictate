@@ -519,6 +519,27 @@ describe('matchChoice', () => {
     expect(matchChoice('production', ['Staging', 'Prod'])).toBeUndefined();
     expect(matchChoice('go with plan B', ['Plan A', 'Plan B'])).toBe('Plan B');
   });
+
+  it('never takes a spoken no for the choice it names', () => {
+    for (const said of ['Not production', "Don't use production", 'Don’t use production', 'dont use production', 'Anything but production', 'Production, no wait']) expect(matchChoice(said, ['Staging', 'Production']), said).toBeUndefined();
+    for (const said of ["Don't delete them", 'Do not delete them', "No, don't delete them"]) expect(matchChoice(said, ['Delete', 'Keep']), said).toBeUndefined();
+    expect(matchChoice('production', ['Staging', 'Production'])).toBe('Production');
+    expect(matchChoice('Um, production please', ['Staging', 'Production'])).toBe('Production');
+    expect(matchChoice('Delete them', ['Delete', 'Keep'])).toBe('Delete');
+    // A choice that is itself a no, and one called "Wait", are still answers.
+    expect(matchChoice("No, don't", ['Yes', 'No'])).toBe('No');
+    expect(matchChoice('Wait', ['Merge', 'Wait'])).toBe('Wait');
+  });
+
+  it('sends the words of a spoken no to the agent, with no choice', async () => {
+    const { hub } = setup();
+    const p = hub.call(inTab(), 'ask', { question: 'What about the old backups?', choices: ['Delete', 'Keep'] }, sig());
+    await settle();
+    await hub.reply(hub.queue.view(Date.now()).top!.id, "Don't delete them.", "don't delete them");
+    const r = await p;
+    expect(r).toMatchObject({ answered: true, text: "Don't delete them.", raw: "don't delete them" });
+    expect(r).not.toHaveProperty('choice');
+  });
 });
 
 describe('the surfaces seams', () => {

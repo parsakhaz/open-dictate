@@ -5,6 +5,7 @@ import { cleanMessage, cleanText } from './agenttext';
 import { CAPS, parseAsk, parseHistoryRequest, parseNotify, ToolInputError } from './agenttools';
 import type { ClientInfo, PaneIds } from './agentwire';
 import { type AddResult, BLOCKING_KINDS, type Card, type CardKind, CardQueue, type CardTarget, type SavedQueue } from './cards';
+import { turnsRound } from './decidematch';
 import type { HistoryStore } from './history';
 import { type AccessOutcome, type AccessRecord, CONSENT_TIMEOUT_MS, consentSummary, GrantBook, HISTORY_NOTE, readHistory } from './historyaccess';
 import { clientSourceLine, type PaneAction, paneSourceLine, WORDS } from './panewatch';
@@ -139,7 +140,11 @@ export function matchChoice(text: string, choices: string[]): string | undefined
     const w = c.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
     return w && said.includes(` ${w} `);
   });
-  return hits.length === 1 ? hits[0] : undefined;
+  if (hits.length !== 1) return undefined;
+  // "Not production" names it, but is no answer for it: the agent gets the words alone.
+  const own = hits[0].toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+  const around = said.replace(` ${own} `, '  ').split(' ').filter(Boolean);
+  return turnsRound(around, own.split(' ')) ? undefined : hits[0];
 }
 
 /** A card in the log: its kind and where it came from, never its words. */

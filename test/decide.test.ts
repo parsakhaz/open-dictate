@@ -3,7 +3,7 @@
 import { describe, expect, it } from 'vitest';
 import { ToolInputError } from '../src/core/agenttools';
 import { answeredCount, answersOut, applyVoice, complete, newDecide, pick, setOther } from '../src/core/decidecard';
-import { isApproval, matchAnswers } from '../src/core/decidematch';
+import { isApproval, isFiller, matchAnswers } from '../src/core/decidematch';
 import { approve, parseApprove } from '../src/core/tools/approve';
 import { cleanPreview, decide, parseDecide } from '../src/core/tools/decide';
 
@@ -108,10 +108,60 @@ describe('matching one sentence onto the questions', () => {
   });
 });
 
+describe('a spoken no is never the option it names', () => {
+  const one = (...labels: string[]) => parseDecide({ title: 't', questions: [{ header: 'Q', question: 'Which?', options: opts(...labels) }] }).questions;
+  const closed = (qs: ReturnType<typeof one>) => qs.map((q) => ({ ...q, other: false }));
+  const target = one('Staging', 'Production');
+  const data = one('Delete', 'Keep');
+
+  it('picks nothing: the words answer that question, or the card stays open when it takes none', () => {
+    for (const t of ['Not production', 'Not production.', "Don't use production", 'Don’t use production', 'Dont use production', 'Never production', 'Anything but production', 'Production, no wait, staging', 'Not the second one']) {
+      expect(matchAnswers(t, target, [false]), t).toEqual({ fills: [], other: { q: 0, text: t } });
+      expect(matchAnswers(t, closed(target), [false]), t).toEqual({ fills: [] });
+    }
+    for (const t of ["Don't delete them", 'Don’t delete them.', 'Do not delete them', "No, don't delete them"]) {
+      expect(matchAnswers(t, data, [false]), t).toEqual({ fills: [], other: { q: 0, text: t } });
+      expect(matchAnswers(t, closed(data), [false]), t).toEqual({ fills: [] });
+    }
+  });
+
+  it('still picks an option that is simply named', () => {
+    for (const t of ['production', 'Production.', 'Um, production', 'production please', 'Use production instead']) expect(matchAnswers(t, target, [false]).fills, t).toEqual([{ q: 0, picked: ['Production'] }]);
+    expect(matchAnswers('Delete them', data, [false]).fills).toEqual([{ q: 0, picked: ['Delete'] }]);
+  });
+
+  it('still picks an option that is itself a no', () => {
+    const qs = three().questions;
+    expect(matchAnswers("staging, and don't retry", qs, [false, false, false]).fills).toEqual([{ q: 0, picked: ['Staging'] }, { q: 1, picked: ["Don't retry"] }]);
+    expect(matchAnswers("No, don't delete it", one('Yes, delete', 'No, keep it'), [false]).fills).toEqual([{ q: 0, picked: ['No, keep it'] }]);
+    expect(matchAnswers("No, don't keep it", one('Yes, delete', 'No, keep it'), [false]).fills).toEqual([]);
+  });
+
+  it('hears a "not" between the words of a label', () => {
+    expect(matchAnswers('Merge, but not now', one('Merge now', 'Later'), [false]).fills).toEqual([]);
+  });
+
+  it('never answers another question with those words', () => {
+    const qs = three().questions.slice(0, 2);
+    expect(matchAnswers('Not production', qs, [true, false])).toEqual({ fills: [] });
+    expect(matchAnswers('Not production', qs, [false, false])).toEqual({ fills: [], other: { q: 0, text: 'Not production' } });
+  });
+});
+
 describe('approval words', () => {
   it('approves only on words that do nothing but approve', () => {
     for (const t of ['Approve.', 'go ahead', 'Yes, looks good, thanks', 'OK', 'ship it please', 'LGTM']) expect(isApproval(t)).toBe(true);
     for (const t of ['Keep it to two retries and skip the email.', 'approve but skip the backfill', 'no', 'wait']) expect(isApproval(t)).toBe(false);
+  });
+
+  it('takes a lone "um" or "so" for no yes, and still hears the yes after one', () => {
+    for (const t of ['Um.', 'Um', 'Uh', 'So', 'So…', 'Um, so', 'OK, so', 'Yes, um']) expect(isApproval(t), t).toBe(false);
+    for (const t of ['Yes', 'yes please', 'Um, yes', 'So, yes', 'okay', 'Right.', 'Um, go ahead', 'so, approve it']) expect(isApproval(t), t).toBe(true);
+  });
+
+  it('knows words that say nothing yet from a yes and from a change', () => {
+    for (const t of ['Um.', 'Uh', 'So', 'Hmm.', 'Er, um', 'OK, so', 'Um, so then']) expect(isFiller(t), t).toBe(true);
+    for (const t of ['Yes', 'Um, yes', 'No', 'Wait', 'Um, skip the email', 'So skip the email', '']) expect(isFiller(t), t).toBe(false);
   });
 });
 

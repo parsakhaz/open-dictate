@@ -3,7 +3,7 @@
 // with main's 2 s preview as the countdown (Esc keeps the card as it was). At high risk the ring turns amber and
 // only a click approves. Every word is a text node; never HTML.
 import { plainTitle } from '../../core/cardtext';
-import { isApproval } from '../../core/decidematch';
+import { isApproval, isFiller } from '../../core/decidematch';
 import { h } from '../bridge';
 import { countdown, saidSlot } from './decide';
 import { standard } from './standard';
@@ -37,11 +37,13 @@ export const approve: CardBody = {
       parts.push(
         saidSlot(c.id, (el, s) => {
           // The card folds once the words are back, and opens again if the preview is cancelled.
-          el.dataset.change = String(s.preview && !isApproval(s.words));
+          el.dataset.change = String(s.preview && !isApproval(s.words) && !isFiller(s.words));
           if (!s.preview) {
             el.replaceChildren(h('div.creply', {}, h('span.rdot'), 'Listening · say a change or “approve”'), ...(s.words ? [h('div.dquote', {}, `“${s.words}”`)] : []));
           } else if (isApproval(s.words)) {
             el.replaceChildren(h('div.creply', {}, h('span.rdot'), risk === 'high' ? 'High risk · only a click approves' : 'Approving in 2 s · Esc cancels'));
+          } else if (isFiller(s.words)) {
+            el.replaceChildren(h('div.creply', {}, h('span.rdot'), 'Say “approve”, or what to change'));
           } else {
             el.replaceChildren(h('div.aask', {}, 'You asked for a change:'), h('div.dquote', {}, `“${s.words}”`), countdown(s.to));
           }
