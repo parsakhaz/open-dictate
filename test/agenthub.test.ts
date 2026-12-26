@@ -533,6 +533,8 @@ describe('matchChoice', () => {
     expect(matchChoice('Sure, no worries', ['Yes', 'No'])).toBeUndefined();
     for (const said of ['Delete, nevermind', 'Delete, forget it', 'Delete nothing', 'Anything other than delete', "No, don't keep them", 'No, delete them']) expect(matchChoice(said, ['Delete', 'Keep']), said).toBeUndefined();
     expect(matchChoice('No, keep them', ['Delete', 'Keep'])).toBe('Keep');
+    expect(matchChoice('Yes, stop it', ['Yes', 'No'], 'Stop the server?')).toBe('Yes');
+    expect(matchChoice('Yes, stop it', ['Yes', 'No'], 'Deploy now?')).toBeUndefined();
     expect(matchChoice('Production, nothing else', ['Staging', 'Production'])).toBe('Production');
     // A choice that is itself a no, and one called "Wait", are still answers.
     expect(matchChoice("No, don't", ['Yes', 'No'])).toBe('No');

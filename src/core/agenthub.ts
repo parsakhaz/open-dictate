@@ -134,7 +134,7 @@ const WAIT_ENDS = {
 } satisfies Record<string, WaitEnd>;
 
 /** A spoken answer names one of the choices ("staging please" → Staging) when exactly one appears in it. */
-export function matchChoice(text: string, choices: string[]): string | undefined {
+export function matchChoice(text: string, choices: string[], question = ''): string | undefined {
   const said = ` ${answerWords(text.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean)).join(' ')} `;
   const hits = choices.filter((c) => {
     const w = c.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
@@ -145,7 +145,7 @@ export function matchChoice(text: string, choices: string[]): string | undefined
   const own = hits[0].toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
   const at = said.indexOf(` ${own} `);
   const list = (s: string) => s.split(' ').filter(Boolean);
-  return turnsRound(list(said.slice(0, at)), own.split(' '), list(said.slice(at + own.length + 2))) ? undefined : hits[0];
+  return turnsRound(list(said.slice(0, at)), own.split(' '), list(said.slice(at + own.length + 2)), question) ? undefined : hits[0];
 }
 
 /** A card in the log: its kind and where it came from, never its words. */
@@ -635,7 +635,7 @@ export class AgentHub {
     if (handler?.reply) return handler.reply(card, text, raw);
     // A notify with no tab to type into keeps the words for its agent: card_status, or the CLI request, returns them.
     if (this.waits.get(cardId)?.kind === 'ask' || (card.kind === 'notify' && (card.requestOwned || !card.target))) {
-      const choice = matchChoice(text, card.choices) ?? matchChoice(raw, card.choices);
+      const choice = matchChoice(text, card.choices, card.title) ?? matchChoice(raw, card.choices, card.title);
       const answer = { answered: true, text, raw, ...(choice ? { choice } : {}) };
       if (!this.settle(cardId, answer) && this.queue.remove(cardId)) {
         this.deps.changed();
