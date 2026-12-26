@@ -1,5 +1,5 @@
 // L1 · Decision sheets and approval cards: J1 decide by click, J2 decide by voice, J3 previews open the wide sheet, J4 approve,
-// J5 expand, remembered for the next card, and shrink.
+// J5 expand, remembered for the next card, and shrink, J6 a spoken no and a lone "um" are never a yes.
 // The lane adds its journeys here (and `settings` for its keys); see qa/surfaces-journeys.js for ctx.
 // Voice here is `decide say <words>`: the same path a dictation over the card takes after transcription (the 2 s
 // preview, then the card's reply), since the test speech model only ever hears its one fixture.
@@ -288,6 +288,65 @@ module.exports = {
         await click(ctx, 'Approve');
         r = (await within(call, sleep, 3000))?.result;
         check('a click still approves it', r?.approved === true, r);
+      },
+    },
+    {
+      id: 'J6',
+      name: 'a spoken no never picks the option it names; a lone "um" keeps the approval open, on the pill and in a round',
+      async run(ctx) {
+        const { session, sleep, qa, shot, check, log, untilLog, cmd } = ctx;
+        const agent = session({ client: 'claude-code', title: 'Claude Code' });
+        const say = async (words) => {
+          const mark = log().length;
+          cmd(`decide say ${words}`);
+          await sleep(1000);
+          const during = await qa('card-layout', /QA card-layout (.+)\n/);
+          const said = await untilLog(/QA decide-said (.+)\n/, 6000, mark);
+          return { during, said: said && JSON.parse(said[1]) };
+        };
+        const target = { title: 'Where should the fix go?', questions: [QUESTIONS[0]], timeout_s: 120 };
+        let call = agent.call('decide', target);
+        await onTop(ctx, target.title);
+        await settle(ctx);
+        await say('Not production');
+        let r = (await within(call, sleep, 3000))?.result;
+        check('"Not production" picks nothing and gives the agent the words', r?.answered === true && r.answers[0].picked.length === 0 && r.answers[0].other === 'Not production', r);
+
+        const backups = { title: 'What about the old backups?', questions: [{ header: 'Backups', question: 'What about the old backups?', options: [{ label: 'Delete' }, { label: 'Keep' }] }], timeout_s: 120 };
+        call = agent.call('decide', backups);
+        await onTop(ctx, backups.title);
+        await say("Don't delete them");
+        r = (await within(call, sleep, 3000))?.result;
+        check('"Don\'t delete them" picks nothing and gives the agent the words', r?.answered === true && r.answers[0].picked.length === 0 && r.answers[0].other === "Don't delete them", r);
+
+        call = agent.call('decide', { ...target, title: 'Where to, then?' });
+        await onTop(ctx, 'Where to, then?');
+        await say('production');
+        r = (await within(call, sleep, 3000))?.result;
+        check('a plain "production" still picks it', r?.answered === true && r.answers[0].picked[0] === 'Production', r);
+
+        call = agent.call('approve', { ...PLAN, title: 'Approve the refund plan' });
+        await onTop(ctx, 'Approve the refund plan');
+        const um = await say('Um.');
+        await shot('l1-j6-um');
+        r = await within(call, sleep, 1000);
+        check('"Um." keeps the approval open and asks again', r === null && /Say “approve”, or what to change/.test(um.said?.message ?? ''), { r, said: um.said });
+        check('the card says so during the preview, not "Approving in 2 s"', /Say “approve”, or what to change/.test(um.during?.text ?? '') && !/Approving in 2 s/.test(um.during?.text ?? ''), um.during);
+        await say('Um, yes');
+        r = (await within(call, sleep, 3000))?.result;
+        check('"Um, yes" approves', r?.approved === true, r);
+
+        call = agent.call('approve', { ...PLAN, title: 'Approve the refund plan again' });
+        await onTop(ctx, 'Approve the refund plan again');
+        cmd('inbox shortcut round');
+        await sleep(1000);
+        const inRound = await qa('inbox say So', /QA inbox said (\{.*\})\r?\n/);
+        const d = await qa('inbox dump', /QA inbox (\{.*\})\r?\n/);
+        check('in a round, a lone "So" keeps the card and asks again', inRound?.ok === false && /Say “approve”, or what to change/.test(inRound.message) && d?.round?.results.length === 0, { inRound, d });
+        await qa('inbox say yes', /QA inbox said (\{.*\})\r?\n/);
+        // The answer goes out when the round's summary does, so Undo could still take it back until then.
+        r = (await within(call, sleep, 12_000))?.result;
+        check('and "yes" then approves it', r?.approved === true, r);
       },
     },
     {

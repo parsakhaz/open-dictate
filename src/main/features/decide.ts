@@ -7,7 +7,7 @@ import { screen, shell } from 'electron';
 import type { HubSession } from '../../core/agenthub';
 import type { Card } from '../../core/cards';
 import { type AnswerOut, answeredCount, answersOut, applyVoice, complete, type DecideData, newDecide, pick, type Via } from '../../core/decidecard';
-import { isApproval } from '../../core/decidematch';
+import { isApproval, isFiller } from '../../core/decidematch';
 import { SHEET_SIZES } from '../../core/sheetkinds';
 import { type ApproveArgs, parseApprove } from '../../core/tools/approve';
 import { parseDecide } from '../../core/tools/decide';
@@ -238,6 +238,7 @@ class Decisions {
       this.host.hub.settle(card.id, { approved: true });
       return { ok: true, message: `Approved · ${tab(card)}` };
     }
+    if (isFiller(text)) return { ok: true, message: l.plan.risk === 'high' ? 'Click Approve, or say what to change' : 'Say “approve”, or what to change' };
     this.host.hub.settle(card.id, { approved: false, changes: text, raw });
     return { ok: true, message: `Change sent to ${tab(card)}` };
   }

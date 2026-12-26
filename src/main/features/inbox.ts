@@ -8,7 +8,7 @@ import { type CardEnd, cardLabel } from '../../core/agenthub';
 import { ToolInputError } from '../../core/agenttools';
 import { type Card, HOVER_GRACE_MS, MAX_WAIT_MS, takesReply } from '../../core/cards';
 import { answersOut, complete, type DecideData, isAnswered } from '../../core/decidecard';
-import { isApproval } from '../../core/decidematch';
+import { isApproval, isFiller } from '../../core/decidematch';
 import { BUSY_POLL_MS, isBusyState } from '../../core/flowguard';
 import { clockTime, parseCommand, Round, type RoundCommand, type RoundResult, sentAnswer, snoozeLength, summaryLine } from '../../core/round';
 import { foregroundWindow, setForeground } from '../../native/platform';
@@ -606,6 +606,11 @@ class Inbox {
       const res = await this.host.agents.reply(c.id, said, raw);
       this.showRound();
       return res;
+    }
+    if (c.kind === 'approve' && isFiller(said)) {
+      this.note = (c.data as { risk?: unknown } | undefined)?.risk === 'high' ? 'Press Enter to approve, or say what to change' : 'Say “approve”, or what to change';
+      this.showRound();
+      return { ok: false, message: this.note };
     }
     if (!takesReply(c) && !this.host.hub.waiting(c.id)) return { ok: false, message: 'This card takes no answer · Enter or →' };
     this.act({ id: c.id, action: 'answered', title: c.title, tab: tabOf(c), text: said }, () => this.host.agents.reply(c.id, said, raw));

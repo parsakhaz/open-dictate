@@ -1,5 +1,13 @@
 Fully local dictation: hold a key, speak, and clean text appears where you type. Nothing leaves your computer.
 
+## What's new in 0.2.6
+
+A spoken no on an agent's card no longer counts as a yes ([#54](https://github.com/parsakhaz/open-dictate/pull/54)). "Not production" used to pick Production, and "Don't delete them" could pick Delete. Now such an answer picks nothing: the agent gets your words, or the card stays open.
+
+- A lone "um" or "so" no longer approves a plan. "Um, yes" still does.
+- Mixed answers such as "Staging, not production" pick nothing too. Say only the option you want.
+- Building from a source archive works without Git ([#40](https://github.com/parsakhaz/open-dictate/pull/40)).
+
 ## What's new in 0.2.5
 
 Cards stay until you act on them, and they survive a restart ([#52](https://github.com/parsakhaz/open-dictate/pull/52)). Each card shows its choices without hovering, names the agent and project that sent it, and returns your whole answer to the agent ([#53](https://github.com/parsakhaz/open-dictate/pull/53)). The decision round shows every question on a decision card and sends only what you picked ([#48](https://github.com/parsakhaz/open-dictate/pull/48)). A notify card takes a spoken reply ([#49](https://github.com/parsakhaz/open-dictate/pull/49)).
