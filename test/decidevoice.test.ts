@@ -76,11 +76,17 @@ describe('a decision card', () => {
   const ask = (...labels: string[]) => ({ title: 'Before I ship', questions: [{ header: 'Q', question: 'Which?', options: labels.map((label) => ({ label })) }] });
 
   it('gives the agent the words of a spoken no, and picks nothing', async () => {
-    for (const [words, labels] of [['Not production', ['Staging', 'Production']], ["Don't delete them", ['Delete', 'Keep']]] as const) {
+    for (const [words, labels] of [['Not production', ['Staging', 'Production']], ["Don't delete them", ['Delete', 'Keep']], ['Delete, nevermind', ['Delete', 'Keep']]] as const) {
       const card = await setup().raise('decide', ask(...labels));
       await card.say(words);
       expect(await card.result).toMatchObject({ answered: true, raw: words, answers: [{ picked: [], other: words }] });
     }
+  });
+
+  it('takes "No, keep them" for Keep', async () => {
+    const card = await setup().raise('decide', ask('Delete', 'Keep'));
+    await card.say('No, keep them');
+    expect(await card.result).toMatchObject({ answered: true, answers: [{ picked: ['Keep'] }] });
   });
 
   it('still takes a plain "production"', async () => {

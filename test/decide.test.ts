@@ -149,6 +149,36 @@ describe('a spoken no is never the option it names', () => {
     expect(matchAnswers('Hold off, keep them', data, [false]).fills).toEqual([{ q: 0, picked: ['Keep'] }]);
   });
 
+  it('hears an answer taken back or turned down without a "no" or a "not"', () => {
+    const picks = (t: string, qs: ReturnType<typeof one>) => matchAnswers(t, qs, [false]).fills.flatMap((f) => f.picked);
+    for (const t of ['Delete, nevermind', 'Delete, forget it.', 'Delete, cancel that', 'Delete, stop', 'Delete, hold off', 'Delete nothing', 'Delete none of them', 'Stop the delete', 'Nothing to delete']) {
+      expect(matchAnswers(t, data, [false]), t).toEqual({ fills: [], other: { q: 0, text: t } });
+      expect(matchAnswers(t, closed(data), [false]), t).toEqual({ fills: [] });
+    }
+    for (const t of ['Anything other than production', 'Rather than production', 'Skip deploying to production', 'Hold off on deploying to production', 'Production, I take that back', 'Production, on second thought, leave it', 'Leave production alone', 'Skip the whole production thing', 'Production, just kidding', 'Production is off the table']) expect(picks(t, target), t).toEqual([]);
+    for (const t of ['Yeah, stop', 'Yeah, cancel that', "Yeah, let's hold off"]) expect(picks(t, one('Yes', 'No')), t).toEqual([]);
+    // The same words about something else, before the answer, or beside an answer that agrees with them.
+    for (const t of ['Yes, nothing wrong with that', 'Yes, stop the old server first', 'Yes, but hold off on the email']) expect(picks(t, one('Yes', 'No')), t).toEqual(['Yes']);
+    for (const t of ['No, stop', 'No, forget it', 'Nope, nothing']) expect(picks(t, one('Yes', 'No')), t).toEqual(['No']);
+    for (const t of ['Production, nothing else', 'On second thought, production']) expect(picks(t, target), t).toEqual(['Production']);
+    expect(picks('Stop, cancel', one('Go ahead', 'Cancel'))).toEqual(['Cancel']);
+    const two = [...one('Go ahead', 'Cancel'), ...target];
+    expect(matchAnswers('Cancel, production', two, [false, false]).fills).toEqual([{ q: 0, picked: ['Cancel'] }, { q: 1, picked: ['Production'] }]);
+  });
+
+  it('takes a leading no as agreeing with an option that is itself the refusal', () => {
+    const picks = (t: string, ...labels: string[]) => matchAnswers(t, one(...labels), [false]).fills.flatMap((f) => f.picked);
+    for (const t of ['No, keep them', 'Nope, keep them.', 'Nah, just keep them', 'No thanks, keep them', 'Nevermind, keep them']) expect(picks(t, 'Delete', 'Keep'), t).toEqual(['Keep']);
+    expect(picks('No, leave it', 'Fix it', 'Leave it')).toEqual(['Leave it']);
+    expect(picks('No, wait', 'Merge now', 'Wait')).toEqual(['Wait']);
+    for (const label of ['Cancel', 'Reject', 'Stop', 'Skip', 'Decline']) expect(picks(`No, ${label.toLowerCase()} it`, 'Go ahead', label), label).toEqual([label]);
+    // Any other option may be a misheard "no production", and a second no still turns the refusal down.
+    expect(picks('No, production', 'Staging', 'Production')).toEqual([]);
+    expect(picks('No, delete them', 'Delete', 'Keep')).toEqual([]);
+    expect(picks('No, cancel subscription', 'Cancel subscription', 'Pause')).toEqual([]);
+    for (const t of ["No, don't keep them", 'No, keep nothing', 'No need to keep them', 'Keep them? No']) expect(picks(t, 'Delete', 'Keep'), t).toEqual([]);
+  });
+
   it('picks nothing when one question hears two different answers', () => {
     for (const t of ['Yeah, no.', 'Yes. Actually, no.', 'Yeah no, leave it']) expect(matchAnswers(t, one('Yes', 'No'), [false]), t).toEqual({ fills: [], other: { q: 0, text: t } });
     expect(matchAnswers('Production, actually staging', target, [false]).fills).toEqual([]);

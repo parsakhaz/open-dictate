@@ -20,16 +20,42 @@ const NO = new Set(['no', 'nope', 'nah']);
 /** How many other words may sit between a label's words ("once, then email"). */
 const GAP = 2;
 /** Words that say no to what they stand with ("not production"). "Don't" splits into "don", "t"; a transcript may also lose its apostrophe. */
-const NOT = new Set(['no', 'nope', 'nah', 'not', 'never', 'without', 'neither', 'nor', 'cannot', 'dont', 'cant', 'wont']);
+const NOT = new Set(['no', 'nope', 'nah', 'not', 'never', 'nevermind', 'without', 'neither', 'nor', 'cannot', 'dont', 'cant', 'wont']);
 
 const saysNo = (w: string[]) => w.some((x, i) => NOT.has(x) || (x === 't' && i > 0) || (x === 'but' && ['anything', 'everything', 'all'].includes(w[i - 1])));
 const takesBack = (w: string[]) => w.some((x, i) => x === 'wait' || x === 'except' || (x === 'instead' && w[i + 1] === 'of') || (x === 'on' && ['hold', 'hang'].includes(w[i - 1])) || (x === 'that' && w[i - 1] === 'scratch'));
 /** Turns down what comes right after it ("skip production", "hold off on production"). Elsewhere it may be about something else ("yes, skip the tests"). */
-const REFUSES = /(^| )(skip|avoid|forget|forget about|hold off on|stay away from)( the)?$/;
+const REFUSES = /(^| )(skip|avoid|forget|forget about|hold off on|(stay|keep) away from|stay off|steer clear of|rule out|pass on|other than|rather than|besides|apart from|nothing to|ditch|skip on|against|(refuse|hate) to)( \p{L}+ing (to|on|in))?( the( whole)?)?$/u;
+/** The same, but these also stand alone before an answer that agrees with them ("stop, cancel"). */
+const STOPS = /(^| )(stop|cancel|reject|drop|undo|hold|hold off)( the)?$/;
+/** Said after an answer, these take it back ("delete, forget it"), unless they are about something else ("yes, stop the old server"). */
+const STOPPED = /(^| )(forget (about )?(it|that)|cancel (it|that)|stop(?! (the|a|an|all|any|my|our|your|asking)( |$))|hold off(?! on (?!(it|that|this)( |$))))( |$)/;
+const RETRACTED = /(^| )(take (it|that) back|second thoughts?|just kidding|wrong one|meant something else|(is|s) (out(?! of)|off the table))( |$)/;
+/** "Delete nothing", but not "production, nothing else". */
+const NOTHING = /^(absolutely )?(nothing|none)(?! (else|more|wrong|special|fancy)( |$))( |$)/;
 
-/** The words around an answer say no to it, or take it back. "No, don't" agrees with an answer that is itself a no. `before`: the words up to it. */
-export function turnsRound(around: string[], answer: string[], before: string[]): boolean {
-  return takesBack(around) || REFUSES.test(before.join(' ')) || (saysNo(around) && !saysNo(answer));
+/** An option that is itself the refusal ("Keep them", "Wait for review", "Cancel"), by its words. */
+const isRefusal = (w: string[]) => ['keep', 'leave', 'wait'].includes(w[0]) || /^(cancel|reject|stop|skip|decline)$/.test(w.filter((x) => !FILLER.has(x)).join(' '));
+
+/** Without the no that leads into a refusal ("no, keep them"). "No need to keep them" says no to it. */
+function withoutLead(w: string[]): string[] {
+  const n = w.findIndex((x) => !NO.has(x) && x !== 'nevermind');
+  if (n < 0) return [];
+  return ['need', 'reason', 'point', 'use', 'way', 'longer', 'more'].includes(w[n]) ? w : w.slice(n);
+}
+
+/**
+ * The words before and after an answer say no to it, or take it back. "No, don't" agrees with an answer that is itself
+ * a no. The answers' own words are '' in `before` and `after`; `heard` is `before` with them.
+ */
+export function turnsRound(before: string[], answer: string[], after: string[], heard = before): boolean {
+  const refusal = isRefusal(answer);
+  const around = [...(refusal ? withoutLead(before) : before), ...after];
+  const then = after.join(' ').trim();
+  if (takesBack(around) || REFUSES.test(heard.join(' ')) || RETRACTED.test(then)) return true;
+  if (/(^| )leave( the)?$/.test(before.join(' ')) && /^(alone|out)( |$)/.test(then)) return true;
+  if (saysNo(answer)) return false;
+  return saysNo(around) || NOTHING.test(then) || (!refusal && (STOPS.test(before.join(' ')) || STOPPED.test(then)));
 }
 
 /** The words that answer: a "no problem" or "why not" at the end belongs to a yes, so its "no" isn't one. */
@@ -157,7 +183,7 @@ function mentions(text: string, questions: DecideQuestion[]): { found: Mention[]
   const own = new Set(found.flatMap((m) => m.own ?? []));
   const around = raw.map((w, i) => (own.has(i) ? '' : w));
   // A "not" in a label's gap counts too: "merge, but not now" is not "Merge now".
-  const turned = found.some((m) => turnsRound(around, (m.own ?? []).map((i) => raw[i]), raw.slice(0, m.start)) || saysNo(around.slice(m.start, m.end + 1)));
+  const turned = found.some((m) => turnsRound(around.slice(0, m.start), (m.own ?? []).map((i) => raw[i]), around.slice(m.start), raw.slice(0, m.start)) || saysNo(around.slice(m.start, m.end + 1)));
   return { found, turned };
 }
 

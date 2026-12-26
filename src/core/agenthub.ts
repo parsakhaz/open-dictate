@@ -143,9 +143,9 @@ export function matchChoice(text: string, choices: string[]): string | undefined
   if (hits.length !== 1) return undefined;
   // "Not production" names it, but is no answer for it: the agent gets the words alone.
   const own = hits[0].toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
-  const around = said.replace(` ${own} `, '  ').split(' ').filter(Boolean);
-  const before = said.slice(0, said.indexOf(` ${own} `)).trim().split(' ');
-  return turnsRound(around, own.split(' '), before) ? undefined : hits[0];
+  const at = said.indexOf(` ${own} `);
+  const list = (s: string) => s.split(' ').filter(Boolean);
+  return turnsRound(list(said.slice(0, at)), own.split(' '), list(said.slice(at + own.length + 2))) ? undefined : hits[0];
 }
 
 /** A card in the log: its kind and where it came from, never its words. */
