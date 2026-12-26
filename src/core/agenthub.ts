@@ -5,7 +5,7 @@ import { cleanMessage, cleanText } from './agenttext';
 import { CAPS, parseAsk, parseHistoryRequest, parseNotify, ToolInputError } from './agenttools';
 import type { ClientInfo, PaneIds } from './agentwire';
 import { type AddResult, BLOCKING_KINDS, type Card, type CardKind, CardQueue, type CardTarget, type SavedQueue } from './cards';
-import { turnsRound } from './decidematch';
+import { answerWords, turnsRound } from './decidematch';
 import type { HistoryStore } from './history';
 import { type AccessOutcome, type AccessRecord, CONSENT_TIMEOUT_MS, consentSummary, GrantBook, HISTORY_NOTE, readHistory } from './historyaccess';
 import { clientSourceLine, type PaneAction, paneSourceLine, WORDS } from './panewatch';
@@ -135,7 +135,7 @@ const WAIT_ENDS = {
 
 /** A spoken answer names one of the choices ("staging please" → Staging) when exactly one appears in it. */
 export function matchChoice(text: string, choices: string[]): string | undefined {
-  const said = ` ${text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ')} `;
+  const said = ` ${answerWords(text.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean)).join(' ')} `;
   const hits = choices.filter((c) => {
     const w = c.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
     return w && said.includes(` ${w} `);
@@ -144,7 +144,8 @@ export function matchChoice(text: string, choices: string[]): string | undefined
   // "Not production" names it, but is no answer for it: the agent gets the words alone.
   const own = hits[0].toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
   const around = said.replace(` ${own} `, '  ').split(' ').filter(Boolean);
-  return turnsRound(around, own.split(' ')) ? undefined : hits[0];
+  const before = said.slice(0, said.indexOf(` ${own} `)).trim().split(' ');
+  return turnsRound(around, own.split(' '), before) ? undefined : hits[0];
 }
 
 /** A card in the log: its kind and where it came from, never its words. */

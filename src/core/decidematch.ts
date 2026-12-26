@@ -23,11 +23,18 @@ const GAP = 2;
 const NOT = new Set(['no', 'nope', 'nah', 'not', 'never', 'without', 'neither', 'nor', 'cannot', 'dont', 'cant', 'wont']);
 
 const saysNo = (w: string[]) => w.some((x, i) => NOT.has(x) || (x === 't' && i > 0) || (x === 'but' && ['anything', 'everything', 'all'].includes(w[i - 1])));
-const takesBack = (w: string[]) => w.some((x, i) => x === 'wait' || x === 'except' || (x === 'instead' && w[i + 1] === 'of'));
+const takesBack = (w: string[]) => w.some((x, i) => x === 'wait' || x === 'except' || (x === 'instead' && w[i + 1] === 'of') || (x === 'on' && ['hold', 'hang'].includes(w[i - 1])) || (x === 'that' && w[i - 1] === 'scratch'));
+/** Turns down what comes right after it ("skip production", "hold off on production"). Elsewhere it may be about something else ("yes, skip the tests"). */
+const REFUSES = /(^| )(skip|avoid|forget|forget about|hold off on|stay away from)( the)?$/;
 
-/** The words around an answer say no to it, or take it back. "No, don't" agrees with an answer that is itself a no. */
-export function turnsRound(around: string[], answer: string[]): boolean {
-  return takesBack(around) || (saysNo(around) && !saysNo(answer));
+/** The words around an answer say no to it, or take it back. "No, don't" agrees with an answer that is itself a no. `before`: the words up to it. */
+export function turnsRound(around: string[], answer: string[], before: string[]): boolean {
+  return takesBack(around) || REFUSES.test(before.join(' ')) || (saysNo(around) && !saysNo(answer));
+}
+
+/** The words that answer: a "no problem" or "why not" at the end belongs to a yes, so its "no" isn't one. */
+export function answerWords(w: string[]): string[] {
+  return /(^| )(no problem|no worries|why not)$/.test(w.slice(-2).join(' ')) ? w.slice(0, -2) : w;
 }
 
 /** Lower case words: "&" and "+" read as "and", everything else that isn't a letter or digit splits. */
@@ -87,7 +94,7 @@ function find(said: string[], need: string[]): { start: number; end: number; own
 
 /** What the sentence names, and whether its other words turn that round. */
 function mentions(text: string, questions: DecideQuestion[]): { found: Mention[]; turned: boolean } {
-  const raw = words(text);
+  const raw = answerWords(words(text));
   const said = raw.map(norm);
   const found: Mention[] = [];
   // Labels first, longest first, so "charge failed" wins over "failed".
@@ -150,7 +157,7 @@ function mentions(text: string, questions: DecideQuestion[]): { found: Mention[]
   const own = new Set(found.flatMap((m) => m.own ?? []));
   const around = raw.map((w, i) => (own.has(i) ? '' : w));
   // A "not" in a label's gap counts too: "merge, but not now" is not "Merge now".
-  const turned = found.some((m) => turnsRound(around, (m.own ?? []).map((i) => raw[i])) || saysNo(around.slice(m.start, m.end + 1)));
+  const turned = found.some((m) => turnsRound(around, (m.own ?? []).map((i) => raw[i]), raw.slice(0, m.start)) || saysNo(around.slice(m.start, m.end + 1)));
   return { found, turned };
 }
 
@@ -162,18 +169,23 @@ function mentions(text: string, questions: DecideQuestion[]): { found: Mention[]
 export function matchAnswers(text: string, questions: DecideQuestion[], answered: boolean[]): Match {
   const touched = new Map<number, string[]>();
   const { found, turned } = mentions(text, questions);
-  if (turned) {
-    // It picks nothing. The words may still answer the question they were about, never another one.
+  // It picks nothing. The words may still answer the question they were about, never another one.
+  const wordsOnly = (): Match => {
     const about = found.flatMap((m) => (m.options ? m.options.map((c) => c.q) : [answered.indexOf(false)]));
     const q = about.find((i) => questions[i]?.other && !answered[i]);
     return q === undefined ? { fills: [] } : { fills: [], other: { q, text: text.trim() } };
-  }
+  };
+  if (turned) return wordsOnly();
   for (const m of found) {
     if (m.options) {
       const fresh = m.options.find((c) => !touched.has(c.q));
       const multi = m.options.find((c) => questions[c.q].multi && touched.has(c.q));
       const c = fresh ?? multi;
-      if (!c) continue;
+      if (!c) {
+        // A second, different answer to the same question ("yeah, no"): which one counts is not ours to guess.
+        if (!m.options.some((x) => touched.get(x.q)?.includes(questions[x.q].options[x.o].label))) return wordsOnly();
+        continue;
+      }
       const label = questions[c.q].options[c.o].label;
       const was = touched.get(c.q) ?? [];
       touched.set(c.q, questions[c.q].multi ? [...new Set([...was, label])] : [label]);

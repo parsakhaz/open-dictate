@@ -56,6 +56,12 @@ describe('an approval card', () => {
     expect(await card.result).toMatchObject({ approved: true });
   });
 
+  it('never asks for a spoken "approve" at high risk, where only a click approves', async () => {
+    const card = await setup().raise('approve', { title: 'Drop the table', risk: 'high' });
+    expect(await card.say('Um.')).toEqual({ ok: true, message: 'Click Approve, or say what to change' });
+    expect(card.open()).toBe(true);
+  });
+
   it('still approves on a plain yes and still sends a change', async () => {
     const yes = await setup().raise('approve', { title: 'Approve the plan' });
     await yes.say('Yes');

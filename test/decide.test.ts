@@ -141,6 +141,26 @@ describe('a spoken no is never the option it names', () => {
     expect(matchAnswers('Merge, but not now', one('Merge now', 'Later'), [false]).fills).toEqual([]);
   });
 
+  it('hears a no that has no "not" in it', () => {
+    for (const t of ['Skip production', 'Avoid production.', 'Forget about production', 'Hold off on production.', 'Stay away from production', 'Skip the second one', 'Production, hold on', 'Production, scratch that']) expect(matchAnswers(t, target, [false]), t).toEqual({ fills: [], other: { q: 0, text: t } });
+    // The same words about something else leave the answer alone.
+    expect(matchAnswers('Yes, skip the tests', one('Yes', 'No'), [false]).fills).toEqual([{ q: 0, picked: ['Yes'] }]);
+    expect(matchAnswers('No, skip it', one('Yes', 'No'), [false]).fills).toEqual([{ q: 0, picked: ['No'] }]);
+    expect(matchAnswers('Hold off, keep them', data, [false]).fills).toEqual([{ q: 0, picked: ['Keep'] }]);
+  });
+
+  it('picks nothing when one question hears two different answers', () => {
+    for (const t of ['Yeah, no.', 'Yes. Actually, no.', 'Yeah no, leave it']) expect(matchAnswers(t, one('Yes', 'No'), [false]), t).toEqual({ fills: [], other: { q: 0, text: t } });
+    expect(matchAnswers('Production, actually staging', target, [false]).fills).toEqual([]);
+    expect(matchAnswers('Production, yes, production', target, [false]).fills).toEqual([{ q: 0, picked: ['Production'] }]);
+  });
+
+  it('takes "no problem", "no worries" and "why not" at the end as part of a yes', () => {
+    for (const t of ['Production, no problem.', 'Production, no worries', 'Production, why not?']) expect(matchAnswers(t, target, [false]).fills, t).toEqual([{ q: 0, picked: ['Production'] }]);
+    for (const t of ['Yes, no problem', 'Sure, why not']) expect(matchAnswers(t, one('Yes', 'No'), [false]).fills, t).toEqual([{ q: 0, picked: ['Yes'] }]);
+    expect(matchAnswers('Not production, no worries', target, [false]).fills).toEqual([]);
+  });
+
   it('never answers another question with those words', () => {
     const qs = three().questions.slice(0, 2);
     expect(matchAnswers('Not production', qs, [true, false])).toEqual({ fills: [] });

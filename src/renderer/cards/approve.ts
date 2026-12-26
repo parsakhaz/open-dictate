@@ -43,7 +43,7 @@ export const approve: CardBody = {
           } else if (isApproval(s.words)) {
             el.replaceChildren(h('div.creply', {}, h('span.rdot'), risk === 'high' ? 'High risk · only a click approves' : 'Approving in 2 s · Esc cancels'));
           } else if (isFiller(s.words)) {
-            el.replaceChildren(h('div.creply', {}, h('span.rdot'), 'Say “approve”, or what to change'));
+            el.replaceChildren(h('div.creply', {}, h('span.rdot'), risk === 'high' ? 'Click Approve, or say what to change' : 'Say “approve”, or what to change'));
           } else {
             el.replaceChildren(h('div.aask', {}, 'You asked for a change:'), h('div.dquote', {}, `“${s.words}”`), countdown(s.to));
           }

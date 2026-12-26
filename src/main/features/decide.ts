@@ -238,7 +238,7 @@ class Decisions {
       this.host.hub.settle(card.id, { approved: true });
       return { ok: true, message: `Approved · ${tab(card)}` };
     }
-    if (isFiller(text)) return { ok: true, message: 'Say “approve”, or what to change' };
+    if (isFiller(text)) return { ok: true, message: l.plan.risk === 'high' ? 'Click Approve, or say what to change' : 'Say “approve”, or what to change' };
     this.host.hub.settle(card.id, { approved: false, changes: text, raw });
     return { ok: true, message: `Change sent to ${tab(card)}` };
   }

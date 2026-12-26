@@ -526,6 +526,11 @@ describe('matchChoice', () => {
     expect(matchChoice('production', ['Staging', 'Production'])).toBe('Production');
     expect(matchChoice('Um, production please', ['Staging', 'Production'])).toBe('Production');
     expect(matchChoice('Delete them', ['Delete', 'Keep'])).toBe('Delete');
+    for (const said of ['Skip production', 'Hold off on production.', 'Production, hold on']) expect(matchChoice(said, ['Staging', 'Production']), said).toBeUndefined();
+    expect(matchChoice('Yes, skip the tests', ['Yes', 'No'])).toBe('Yes');
+    expect(matchChoice('Production, no problem', ['Staging', 'Production'])).toBe('Production');
+    expect(matchChoice('R&D, please', ['R&D', 'Sales'])).toBe('R&D');
+    expect(matchChoice('Sure, no worries', ['Yes', 'No'])).toBeUndefined();
     // A choice that is itself a no, and one called "Wait", are still answers.
     expect(matchChoice("No, don't", ['Yes', 'No'])).toBe('No');
     expect(matchChoice('Wait', ['Merge', 'Wait'])).toBe('Wait');

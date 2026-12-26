@@ -608,7 +608,7 @@ class Inbox {
       return res;
     }
     if (c.kind === 'approve' && isFiller(said)) {
-      this.note = 'Say “approve”, or what to change';
+      this.note = (c.data as { risk?: unknown } | undefined)?.risk === 'high' ? 'Press Enter to approve, or say what to change' : 'Say “approve”, or what to change';
       this.showRound();
       return { ok: false, message: this.note };
     }
