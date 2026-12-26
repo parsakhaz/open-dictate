@@ -41,7 +41,7 @@ const isRefusal = (w: string[]) => ['keep', 'leave', 'wait'].includes(w[0]) || /
 function withoutLead(w: string[]): string[] {
   const n = w.findIndex((x) => !NO.has(x) && x !== 'nevermind');
   if (n < 0) return [];
-  return ['need', 'reason', 'point', 'use', 'way', 'longer', 'more', 'one', 'time', 'sense', 'chance', 'plans'].includes(w[n]) ? w : w.slice(n);
+  return ['need', 'reason', 'point', 'use', 'way', 'longer', 'more', 'one', 'time', 'sense', 'chance', 'plans', 'good', 'real', 'room'].includes(w[n]) ? w : w.slice(n);
 }
 
 /**
@@ -54,7 +54,7 @@ export function turnsRound(before: string[], answer: string[], after: string[], 
   const around = [...(refusal ? withoutLead(before) : before), ...after];
   const then = after.join(' ').trim();
   const asked = words(question);
-  const stops = (m: RegExpExecArray | null) => !!m && !asked.includes(m[1] ?? m[2] ?? m[3]);
+  const stops = (m: RegExpExecArray | null) => !!m && !asked.some((w) => w.startsWith(m[1] ?? m[2] ?? m[3]));
   if (takesBack(around) || REFUSES.test(heard.join(' ')) || RETRACTED.test(then)) return true;
   if (/(^| )leave( the)?$/.test(before.join(' ')) && /^(alone|out)( |$)/.test(then)) return true;
   if (saysNo(answer)) return false;

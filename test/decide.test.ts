@@ -172,7 +172,7 @@ describe('a spoken no is never the option it names', () => {
     for (const t of ['Delete, nothing is using it', 'Delete, nothing important in there']) expect(picks(t, data), t).toEqual(['Delete']);
     for (const t of ['Yes, none of those matter', 'Yes, then stop', 'Yes, stop that server', 'Yes, cancel that order']) expect(picks(t, one('Yes', 'No')), t).toEqual(['Yes']);
     const asked = (question: string, ...labels: string[]) => parseDecide({ title: 't', questions: [{ header: 'Q', question, options: opts(...labels) }] }).questions;
-    expect(picks('Yes, stop it', asked('Stop the server?', 'Yes', 'No'))).toEqual(['Yes']);
+    expect(picks('Yes, stop it', asked('Should the server be stopped?', 'Yes', 'No'))).toEqual(['Yes']);
     expect(picks('Stop the old server', asked('Which server should I stop?', 'Old server', 'New server'))).toEqual(['Old server']);
     expect(picks('Stop the old server', asked('Which server should I update?', 'Old server', 'New server'))).toEqual([]);
   });
@@ -187,7 +187,7 @@ describe('a spoken no is never the option it names', () => {
     expect(picks('No, production', 'Staging', 'Production')).toEqual([]);
     expect(picks('No, delete them', 'Delete', 'Keep')).toEqual([]);
     expect(picks('No, cancel subscription', 'Cancel subscription', 'Pause')).toEqual([]);
-    for (const t of ["No, don't keep them", 'No, keep nothing', 'No need to keep them', 'No one needs to keep them', 'Keep them? No']) expect(picks(t, 'Delete', 'Keep'), t).toEqual([]);
+    for (const t of ["No, don't keep them", 'No, keep nothing', 'No need to keep them', 'No one needs to keep them', 'No good reason to keep them', 'Keep them? No']) expect(picks(t, 'Delete', 'Keep'), t).toEqual([]);
   });
 
   it('picks nothing when one question hears two different answers', () => {
