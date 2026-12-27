@@ -13,6 +13,12 @@ export interface HistoryEntry {
   ms?: number;
 }
 
+/** Whether something read from history.json is an entry the rest of the app can use. */
+export function isHistoryEntry(x: unknown): x is HistoryEntry {
+  const e = x as HistoryEntry | null;
+  return typeof e === 'object' && e !== null && [e.id, e.at, e.raw, e.text].every((v) => typeof v === 'string');
+}
+
 export const DEFAULT_HISTORY_LIMIT = 200;
 
 export class HistoryStore {

@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { debouncedWriter, loadJson, readJson } from '../src/main/store';
+import { debouncedWriter, loadHistory, loadJson, readJson } from '../src/main/store';
 
 let dir: string;
 beforeEach(() => {
@@ -43,6 +43,39 @@ describe('loadJson', () => {
     expect(fs.readFileSync(`${f}.bad`, 'utf8')).toBe('first');
     const copies = fs.readdirSync(dir).filter((n) => n.startsWith('settings.json.bad'));
     expect(copies).toHaveLength(2);
+  });
+});
+
+describe('loadHistory', () => {
+  const good = { id: 'a', at: '2026-12-01T10:00:00.000Z', raw: 'good words', text: 'Good words.', pinned: true, ms: 420 };
+  function load(content: string) {
+    const f = path.join(dir, 'history.json');
+    fs.writeFileSync(f, content);
+    const logs: string[] = [];
+    const entries = loadHistory(f, (_l, m) => logs.push(m));
+    const bad = `${f}.bad`;
+    return { entries, logs, kept: fs.existsSync(bad) ? fs.readFileSync(bad, 'utf8') : undefined };
+  }
+
+  it('reads a good file as it is, and says nothing', () => {
+    expect(load(JSON.stringify([good]))).toEqual({ entries: [good], logs: [], kept: undefined });
+  });
+
+  it.each([
+    ['null', null],
+    ['no time', { id: 'b', raw: 'x', text: 'x' }],
+    ['no raw words, which the picker shows', { id: 'b', at: good.at, text: 'x' }],
+    ['words that are not text', { id: 'b', at: good.at, raw: 'x', text: 7 }],
+  ])('leaves out a damaged entry (%s), keeps the others, and keeps the file as .bad', (_why, entry) => {
+    const content = JSON.stringify([entry, good]);
+    const r = load(content);
+    expect(r.entries).toEqual([good]);
+    expect(r.kept).toBe(content);
+    expect(r.logs).toEqual([expect.stringMatching(/history\.json.*1 damaged.*history\.json\.bad/)]);
+  });
+
+  it('keeps a file that is no list at all as .bad, since the next dictation replaces it', () => {
+    expect(load('{"items":[]}')).toMatchObject({ entries: [], kept: '{"items":[]}' });
   });
 });
 

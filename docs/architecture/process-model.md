@@ -66,7 +66,7 @@ What runs where, why it is separate, and how the pieces talk. For the flow of on
 | Path | Written by |
 | --- | --- |
 | `settings.json` | [src/main/store.ts](../../src/main/store.ts) via a 300 ms debounced writer; atomic (temp file, then rename). An unparseable file is kept as `settings.json.bad` and defaults are used. |
-| `history.json` | Same writer. Pinned items are never evicted; the rest are capped at `historyLimit` (200) ([src/core/history.ts](../../src/core/history.ts)). |
+| `history.json` | Same writer. Damaged entries are left out at start-up, and the file as it was is kept as `history.json.bad`. Pinned items are never evicted; the rest are capped at `historyLimit` (200) ([src/core/history.ts](../../src/core/history.ts)). |
 | `logs/dictate.log` | [src/main/log.ts](../../src/main/log.ts). Renderer errors are forwarded here too. |
 | `models/` | The speech model folder and the two GGUFs. Archives stage in `models/.downloads/`; partial files are `.<name>.part`. |
 | `bin/` | The llama.cpp runtime (`llama-server` and its libraries). |

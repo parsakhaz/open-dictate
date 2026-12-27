@@ -42,7 +42,7 @@ import type { PasteSink } from './paste';
 import { type PickRequest, pickFromHistory } from './pick';
 import { PickerController, type PickerWindow } from './picker';
 import { type Delivery, finishDictation, newId, type OutputSink } from './pipeline';
-import { debouncedWriter, loadJson, readJson, writeJson } from './store';
+import { debouncedWriter, loadHistory, loadJson, readJson, writeJson } from './store';
 import { SttLink } from './sttlink';
 import { createPicker, createPill, createSettings, placePicker, placePill, setPillPosition, showPill } from './windows';
 import { Agents, type AgentsHost, type CardAction } from './agents';
@@ -1616,8 +1616,7 @@ async function main(): Promise<void> {
   };
   saveSettings = debouncedWriter(path.join(userData(), 'settings.json'), () => settings, log);
   if (!fs.existsSync(path.join(userData(), 'settings.json'))) writeJson(path.join(userData(), 'settings.json'), settings);
-  const hist = loadJson(path.join(userData(), 'history.json'), log);
-  history = new HistoryStore(Array.isArray(hist) ? hist : [], settings.historyLimit);
+  history = new HistoryStore(loadHistory(path.join(userData(), 'history.json'), log), settings.historyLimit);
   saveHistory = debouncedWriter(path.join(userData(), 'history.json'), () => history.toJSON(), log);
   mics = new MicSelector(settings.micOrder);
   if (process.env.DICTATE_FAKE_MIC) {

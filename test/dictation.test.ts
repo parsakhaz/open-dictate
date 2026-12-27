@@ -10,6 +10,9 @@ import type { FromHook } from '../src/native/keyhook-worker';
 const RIGHT_CTRL = 0xa3;
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dictate-main-'));
 fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ onboarded: true, cleanup: 'off', sounds: false, startAtLogin: false, autoUpdate: false, agentsEnabled: false, tapMs: 100, doubleTapMs: 150, hotkeys: [{ keys: [RIGHT_CTRL] }] }));
+// Two damaged entries around a good one: the app must start all the same.
+const damaged = JSON.stringify([null, { id: 'old', at: '2026-12-01T10:00:00.000Z', raw: 'kept words', text: 'Kept words.' }, { id: 'half', text: 'No time' }]);
+fs.writeFileSync(path.join(dir, 'history.json'), damaged);
 vi.stubEnv('DICTATE_DATA_DIR', dir);
 vi.stubEnv('DICTATE_CAPTURE', 'browser');
 // Main keeps start at login as the settings say: on Linux that is a file here, never the real one.
@@ -167,7 +170,7 @@ it('closes the mic and keeps the words when the recognizer dies mid-dictation', 
   recognizer.emit('exit', 9);
   await vi.waitFor(() => expect(t.pasted).toEqual(['Deploy the cluster ']));
   expect(told('dictate:capture-stop')).toEqual([id]);
-  expect(history()[0]).toBe('Deploy the cluster');
+  expect(history()).toEqual(['Deploy the cluster', 'kept words']);
   expect(pill().at(-1)).toEqual({ kind: 'error', message: 'Speech recognition stopped · the end may be missing' });
   // It restarts by itself, and the next dictation goes through it.
   await vi.waitFor(() => expect(t.recognizers).toHaveLength(2), 3000);
