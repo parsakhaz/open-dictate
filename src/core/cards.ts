@@ -49,6 +49,9 @@ export interface Card {
   data?: unknown;
   /** The Pane tab this card opens and replies to; none outside Pane. */
   target: CardTarget | null;
+  /** A temporary copy offered by this Pane workspace. */
+  remote?: string;
+  opensHere?: boolean;
   createdAt: number;
   /** App-owned CLI response sink, independent of Pane routing. */
   requestOwned?: boolean;
@@ -147,6 +150,12 @@ export interface CardView {
 }
 
 export class CardQueue {
+  /** Only standard cards from this machine take part in workspace routing. */
+  route?: (card: Card) => 'here' | 'away' | undefined;
+
+  elsewhere(card: Card): boolean {
+    return this.route?.(card) === 'away';
+  }
   private cards: Card[] = [];
   /** The person is dictating (or just finished): nothing new appears until `holdUntil`. */
   private dictating = false;
@@ -202,6 +211,7 @@ export class CardQueue {
     }
     this.cards.push(next);
     this.sort();
+    if (this.elsewhere(next)) return 'held';
     if (this.paused) return 'dnd';
     if (replaced) return 'replaced';
     if (this.view(now).top?.id === next.id) return 'shown';
@@ -258,7 +268,7 @@ export class CardQueue {
 
   /** Cards waiting for the person: the tray's count while alerts are paused. */
   get waiting(): number {
-    return this.cards.filter((c) => !away(c)).length;
+    return this.cards.filter((c) => !away(c) && !this.elsewhere(c)).length;
   }
 
   /** `replyTo`: the card this dictation answers, kept on screen until the dictation is over. */
@@ -403,19 +413,19 @@ export class CardQueue {
   }
 
   snoozed(): Snoozed[] {
-    return this.cards.filter((c) => c.snoozedUntil !== undefined).map((c) => ({ id: c.id, title: c.title, source: c.source, until: c.snoozedUntil!, since: c.snoozedAt! })).sort((a, b) => a.until - b.until);
+    return this.cards.filter((c) => c.snoozedUntil !== undefined && !this.elsewhere(c)).map((c) => ({ id: c.id, title: c.title, source: c.source, until: c.snoozedUntil!, since: c.snoozedAt! })).sort((a, b) => a.until - b.until);
   }
 
   /** Cards that came back into the inbox, waiting for a round. */
   inbox(): Card[] {
-    return this.cards.filter((c) => c.quiet && !away(c));
+    return this.cards.filter((c) => c.quiet && !away(c) && !this.elsewhere(c));
   }
 
   // ---------- the round ----------
 
   /** The cards a round works through: those that need the person (not consent, not info), blocking first, oldest first. */
   roundCards(): Card[] {
-    return this.cards.filter((c) => c.urgency === 'needs_you' && !away(c) && c.kind !== 'round-summary').sort(byRank);
+    return this.cards.filter((c) => c.urgency === 'needs_you' && !away(c) && !this.elsewhere(c) && c.kind !== 'round-summary').sort(byRank);
   }
 
   /** A card answered in a round waits out of sight until it is sent (or Undo brings it back). */
@@ -499,7 +509,7 @@ export class CardQueue {
     }
     let extra = 0;
     if (c) {
-      extra += this.heldBetween(startedAt, c.firstShownAt ?? now, now);
+      extra += this.route?.(c) ? (c.firstShownAt ?? now) - startedAt : this.heldBetween(startedAt, c.firstShownAt ?? now, now);
       extra += (c.snoozedMs ?? 0) + (c.snoozedUntil !== undefined ? Math.max(0, now - (c.snoozedAt ?? now)) : 0);
     }
     const due = Math.min(startedAt + timeoutMs + extra, startedAt + (appOwned ? 24 * 3600_000 : Math.max(timeoutMs, MAX_WAIT_MS)));
@@ -551,7 +561,7 @@ export class CardQueue {
   }
 
   view(now: number): CardView {
-    const all = this.cards.filter((c) => !away(c));
+    const all = this.cards.filter((c) => !away(c) && !this.elsewhere(c));
     const replying = this.replyingTo;
     const top = replying ? this.get(replying)! : this.topAt(now);
     const visible = this.visible();
@@ -592,11 +602,11 @@ export class CardQueue {
 
   /** An info card whose time is running: shown, not hovered, not being answered. */
   private ticking(c: Card): boolean {
-    return fades(c) && c.shownAt !== undefined && this.hoveredSince === null && c.id !== this.replying;
+    return fades(c) && !this.elsewhere(c) && c.shownAt !== undefined && this.hoveredSince === null && c.id !== this.replying;
   }
 
   private visible(): Card[] {
-    return this.cards.filter((c) => !away(c) && !c.quiet);
+    return this.cards.filter((c) => !away(c) && !c.quiet && !this.elsewhere(c));
   }
 
   private sort(): void {

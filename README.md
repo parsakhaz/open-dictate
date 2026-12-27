@@ -73,10 +73,21 @@ open-dictate runs the whole thing on your computer: a streaming speech model wri
 
 <p align="center"><img src="docs/media/settings.png" alt="Settings: hotkeys, microphone, cleanup, vocabulary, history, about" width="100%"></p>
 
+## Agent cards across computers
+
+Keep Pane and Dictate running on both computers. On each, turn on **Settings → Agents → Follow me across computers**. Run `runpane workspace list --json` on both and check that the other computer has `joined`, `online` and `mine` all set to `true`.
+
+MCP `ask` and `notify` cards and any Pane alerts you enabled follow your most recent keyboard or mouse input. After a minute without input anywhere, cards wait for you. **Pause cards** skips this computer. **Pause cards everywhere** in the tray holds cards across the linked computers.
+
+Hold your dictation key over a card to answer. You have two seconds to press Esc before Dictate sends your reply. If Pane can’t show the tab here, use **Open on** the named computer or **Copy link**. [How routing works](docs/architecture/agents.md#cards-across-computers)
+
+![An agent question from a MacBook with controls to open the tab there, copy its link or reply](docs/media/workspace-card.png)
+
 ## Privacy
 
-- **Nothing you say leaves your computer.** No audio, transcript, history or vocabulary is ever sent anywhere. There is no account and no telemetry.
-- **The network is used twice:** to download the models from their official sources on first run (each file checked against a pinned SHA-256), and to check GitHub Releases for updates, which you can switch off in Settings → About. Apart from that, a page loads only when an agent asks you to peek at one: localhost, a local file, or an https site you added in Settings → Agents → Peek (`rungrain.com` is there to start with), in a sandboxed view with its own cookies.
+- **Speech recognition and cleanup run locally.** There is no account and no telemetry.
+- **Workspace cards are optional.** When enabled, Dictate uses Pane to share activity times, pause state, card text and replies between your linked computers. Audio, dictation history and history requests stay on the original computer.
+- **Downloads and updates.** Dictate downloads the models from their official sources on first run (each file checked against a pinned SHA-256) and checks GitHub Releases for updates, which you can switch off in Settings → About. Peek loads localhost, a local file, or an https site you added in Settings → Agents → Peek (`rungrain.com` is there to start with), in a sandboxed view with its own cookies.
 - **Your history** lives only in your user folder: `%APPDATA%\dictate\` on Windows, `~/Library/Application Support/dictate/` on a Mac, `~/.config/dictate/` on Linux, together with your settings, the log and the models. The log never records what you dictated.
 - **The clipboard is restored** after a paste, and on Windows dictations are kept out of Win+V history and the cloud clipboard.
 - **Coding agents** talk to Dictate over a private pipe on your computer, never the network. They can read your dictation history only if you switch that on in Settings → Agents, and then only after you allow each request on the pill. Secrets are redacted and every read is listed. An agent you allow may send what it reads to its own provider. While "Let coding agents use Dictate" is on (the default), Dictate adds its tools to Claude Code's, Codex's and Cursor's user settings and a short marked note to `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md`. Turning it off takes out only what Dictate added, and so does the Windows uninstaller.
@@ -267,6 +278,7 @@ Use `approve` for safeguarded approval; `notify`'s action hint cannot grant it.
 
 ## Documentation
 
+- [Agent cards across computers](docs/architecture/agents.md#cards-across-computers)
 - [Building, testing and QA](docs/development/README.md)
 - [Architecture](docs/architecture/README.md): processes, speech and cleanup, keyboard and output, coding agents
 - [Releases and platform notes](docs/release/README.md)

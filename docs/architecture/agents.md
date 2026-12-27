@@ -138,9 +138,27 @@ A Pane Session's own orchestrator chat sits in a hidden owner pane (Pane's word 
 
 Opening a card runs `runpane links open pane://open?pane=…&panel=… --yes`. On Windows Dictate first calls `AllowSetForegroundWindow`, so Pane can come to the front. Replies use `runpane agents send --panel … --yes`.
 
+## Cards across computers
+
+Turn on **Settings → Agents → Follow me across computers** on each computer. This setting is off by default. Run `runpane workspace list --json` on both computers to check that Pane can reach each one from the other. Dictate uses the names Pane reports for machines marked `mine`, `online` and `joined`.
+
+![Follow me across computers in Agents settings](../media/workspace-settings.png)
+
+[WorkspaceCards](../../src/main/workspacecards.ts) checks that list every 30 seconds. Every two seconds it writes a snapshot per peer under `~/.dictate-workspaces/` and reads its counterpart with `runpane workspace <name> read`. Each file holds the last input time, pause state, cards for that peer and acknowledgements. Dictate replaces it as cards clear and removes it on normal shutdown. A crash can leave a stale file. The computers need synchronized clocks.
+
+The computer running the agent owns the request. It picks the most recently used computer with input in the last minute, skipping locked, unreachable and locally paused computers. A card waits when none qualifies. **Pause cards everywhere** and **Resume cards everywhere** in the tray sync the latest choice, including when a computer reconnects. Each computer keeps its own **Pause cards** setting.
+
+The owner offers each card to one peer at a time. Before moving it, the owner waits for that peer to see the withdrawal or for the last offer to expire after ten seconds. Only the computer showing a card that needs you can chime, if you enabled chimes there. It repeats the dismissal or answer under the same ID until the owner confirms receipt or the offer expires. A network interruption can delay a handoff or lose an unconfirmed answer.
+
+Turning off **Follow me across computers** stops sharing activity and new cards immediately. Dictate allows up to 40 seconds for a reply already in progress to finish before it closes the exchange.
+
+This covers MCP `notify` and `ask` and the Pane alerts enabled on the originating computer. CLI requests, richer cards, history consent and `read_history` stay local. Dictate transcribes and cleans a spoken reply where you speak. After the two-second preview, a tab reply uses `runpane workspace <name> agents send`. An `ask` returns through the waiting MCP call with the cleaned text in both text fields. Only the computer where you spoke keeps the raw transcript.
+
+**Open** uses a matching local Pane tab when available. Otherwise **Open on** the named computer brings the tab forward there. **Copy link** copies its `pane://` URL for use where Pane knows that tab.
+
 ## Voice reply
 
-If the pointer is over the top card, an expanded decision sheet or a docked peek at key-down, or "Hold to reply" was clicked, that one dictation goes to the card instead of being pasted. "Hold to reply" lasts one dictation: the next press uses it up, whichever card it answers. Speech, cleanup and history run as usual. While the key is held, the line above the pill says "Answering: <card title>", then the pill previews the cleaned text for 2 s, which Esc cancels. Then the text goes to the tab, or back to the waiting `ask`. A `notify` outside Pane keeps the words for its agent: `card_status` says `answered` with them, and so does the CLI request's result. A spoken answer that names exactly one of the choices returns that choice, unless it says no to it ("don't delete them"): then the agent gets the words alone. If the reply can't be delivered, Dictate opens the tab and leaves the text on the clipboard.
+If the pointer is over the top card, an expanded decision sheet or a docked peek at key-down, or "Hold to reply" was clicked, that one dictation goes to the card instead of being pasted. "Hold to reply" lasts one dictation: the next press uses it up, whichever card it answers. Speech, cleanup and history run as usual. While the key is held, the line above the pill says "Answering: <card title>", then the pill previews the cleaned text for 2 s, which Esc cancels. Then the text goes to the tab, or back to the waiting `ask`. A `notify` outside Pane keeps the words for its agent: `card_status` says `answered` with them, and so does the CLI request's result. A spoken answer that names exactly one of the choices returns that choice, unless it says no to it ("don't delete them"): then the agent gets the words alone. If a tab reply fails, Dictate copies it to the clipboard and opens the tab only if it’s local.
 
 ## Talk to agents
 

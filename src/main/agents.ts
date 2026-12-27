@@ -10,7 +10,7 @@ import { BRIDGE_FILE, channelPath } from '../core/agentwire';
 import { type Card, takesReply } from '../core/cards';
 import type { HistoryStore } from '../core/history';
 import { type AccessRecord, addRecord, logLine, parseAccessLog } from '../core/historyaccess';
-import { actionFor } from '../core/panewatch';
+import { actionFor, paneLink } from '../core/panewatch';
 import { type Snippet, serverEntry, setupSnippets } from '../core/registration';
 import type { Settings } from '../core/types';
 import { approveTerm, rejectTerm } from '../core/vocabproposals';
@@ -22,6 +22,7 @@ import type { Logger } from './log';
 import { PaneLink } from './panelink';
 import { type AgentState, agentStatus, registerAgents, unregisterAgents } from './registration';
 import { debouncedWriter, loadJson, readJson } from './store';
+import { WorkspaceCards } from './workspacecards';
 
 export const agentsDir = (userData: string) => path.join(userData, 'agents');
 declare const DICTATE_BUILD: string;
@@ -84,6 +85,7 @@ export interface AgentsHost {
   copy(text: string): Promise<void>;
   /** The program in front is Pane (its executable path, when the OS says). */
   paneInFront(): boolean;
+  idleSeconds(): number | null;
   /** Windows: let Pane take the foreground after the person's click. */
   allowForeground(): void;
   /** Registration writes real agent configs: packaged builds only, unless a test home is given. */
@@ -105,6 +107,7 @@ export interface CardDto {
   choices: string[];
   linkHost: string | null;
   canOpen: boolean;
+  openOn?: string;
   canReply: boolean;
   /** How many times it was snoozed: the next snooze takes the next length. */
   snoozes: number;
@@ -125,23 +128,24 @@ export interface CardsView {
 }
 
 export type CardAction =
-  | { id: string; action: 'open' | 'dismiss' | 'link' | 'review' | 'arm-reply' }
+  | { id: string; action: 'open' | 'copy-link' | 'dismiss' | 'link' | 'review' | 'arm-reply' }
   | { id: string; action: 'choose'; value: string }
   | { id: string; action: 'consent'; value: ConsentAnswer }
   /** One of a surface card's own buttons: its kind's handler (AgentHub.cardKind) decides. */
   | { id: string; action: 'kind'; name: string; value?: unknown };
 
-const dto = (c: Card): CardDto => ({
+const dto = (c: Card, machine: string): CardDto => ({
   id: c.id,
   kind: c.kind,
   urgency: c.urgency,
-  source: c.source,
+  source: machine ? `${machine} · ${c.source}` : c.source,
   ...(c.sourceDetail ? { sourceDetail: c.sourceDetail } : {}),
   title: c.title,
   message: c.message,
   choices: c.choices,
   linkHost: c.link?.host ?? null,
   canOpen: !!c.target,
+  openOn: c.remote && !c.opensHere ? c.remote : undefined,
   canReply: takesReply(c),
   snoozes: c.snoozes ?? 0,
   ...(c.data !== undefined ? { data: c.data } : {}),
@@ -151,6 +155,8 @@ export class Agents {
   readonly requests: AgentRequests;
   readonly hub: AgentHub;
   readonly pane: PaneLink;
+  private workspaces: WorkspaceCards;
+  private sounded = new WeakSet<Card>();
   server: AgentServer | undefined;
   accessLog: AccessRecord[];
   registrationState: AgentState[] = [];
@@ -191,7 +197,7 @@ export class Agents {
         tab: (paneId, panelId) => this.pane.tabNames(paneId, panelId),
         lastMessage: (panelId) => this.pane.lastMessage(panelId),
         inFront: () => host.paneInFront(),
-        send: (panelId, text) => this.pane.send(panelId, text),
+        send: (panelId, text, machine) => this.pane.send(panelId, text, { machine }),
       },
       history: {
         enabled: () => host.settings().agentHistory,
@@ -229,6 +235,10 @@ export class Agents {
         void this.hub.paneEvent(actionFor(e)).catch((err) => host.log('warn', `agents: Pane event failed (${(err as Error).message})`));
       },
     });
+    this.workspaces = new WorkspaceCards({
+      hub: this.hub, pane: this.pane, home: os.homedir(), settings: host.settings, update: host.update,
+      idle: () => host.idleSeconds(), paneInFront: () => host.paneInFront(), render: () => this.render(), warn: () => host.log('warn', 'agents: workspace cards could not sync'),
+    });
   }
 
   async start(): Promise<void> {
@@ -248,6 +258,12 @@ export class Agents {
     this.restore();
     this.applyPaneWatch();
     void this.applyRegistration();
+  }
+
+  applyWorkspaces(): void {
+    if (this.host.settings().agentWorkspaces) this.workspaces.start();
+    else this.workspaces.disable();
+    this.applyPause();
   }
 
   /**
@@ -289,6 +305,8 @@ export class Agents {
     }
     this.saving = false;
     clearTimeout(this.dueTimer);
+    clearTimeout(this.resumeTimer);
+    this.workspaces.stop();
     this.pane.stop();
     this.server?.stop();
     this.saveLog.flush();
@@ -303,13 +321,19 @@ export class Agents {
     this.hub.tickOwned();
     this.requests?.render();
     const v = this.hub.queue.view(now);
-    if (this.armed && !this.hub.queue.get(this.armed)) this.armed = null;
+    if (this.armed && !v.all.some((c) => c.id === this.armed)) this.armed = null;
     // A sheet showing the top card takes the pill's place: one surface, never the card and its sheet together.
     const covered = this.sheetShows.map((fn) => fn(v.top)).includes(true);
     const top = v.top && !covered ? v.top : null;
     // Under a sheet, the other cards still count as waiting.
     const extra = covered ? { ...v.extra, waiting: v.more } : v.extra;
-    this.host.showCards({ top: top ? dto(top) : null, more: top ? v.more : 0, list: v.all.map(dto), replying: !!top && top.id === this.hub.queue.replyingTo, ...(this.armed ? { armed: this.armed } : {}), ...(extra ? { extra } : {}) });
+    const present = (c: Card) => dto(c, this.workspaces.localName(c));
+    this.host.showCards({ top: top ? present(top) : null, more: top ? v.more : 0, list: v.all.map(present), replying: !!top && top.id === this.hub.queue.replyingTo, ...(this.armed ? { armed: this.armed } : {}), ...(extra ? { extra } : {}) });
+    if (top && (top.remote || this.hub.queue.route?.(top)) && !this.sounded.has(top)) {
+      this.sounded.add(top);
+      if (top.urgency === 'needs_you' && this.host.settings().agentChime) this.host.chime();
+      if (top.kind === 'ask') this.host.pulse();
+    }
     this.persist();
     clearTimeout(this.dueTimer);
     const due = this.hub.queue.nextDue(now);
@@ -367,7 +391,9 @@ export class Agents {
       this.setPaused(false);
       return;
     }
-    this.hub.setPaused(on, on && at ? at : undefined);
+    const { agentWorkspaces, workspacePause } = this.host.settings();
+    const everywhere = agentWorkspaces && workspacePause.paused;
+    this.hub.setPaused(on || everywhere, on && at && !everywhere ? at : undefined);
     if (on && at) this.resumeTimer = setTimeout(() => this.setPaused(false), Math.min(at - Date.now(), 2 ** 31 - 1));
   }
 
@@ -378,15 +404,22 @@ export class Agents {
 
   async action(a: CardAction): Promise<{ ok: boolean; message: string } | undefined> {
     const card = this.hub.queue.get(a.id);
-    if (!card) return undefined;
+    if (!card || this.hub.queue.elsewhere(card) || this.hub.sending.has(a.id)) return undefined;
     switch (a.action) {
+      case 'copy-link':
+        if (card.target && card.remote) await this.host.copy(paneLink(card.target.paneId, card.target.panelId));
+        return undefined;
       case 'dismiss':
         this.hub.dismiss(a.id);
         return undefined;
       case 'open': {
         if (!card.target) return undefined;
         this.host.allowForeground();
-        const ok = await this.pane.open(card.target.paneId, card.target.panelId);
+        const ok = await this.pane.open(card.target.paneId, card.target.panelId, card.opensHere ? undefined : card.remote);
+        if (!ok && card.opensHere) {
+          card.opensHere = false;
+          this.render();
+        }
         // Opening the tab ends only a Pane status card or an info note; a card an agent waits on stays.
         if (ok && (card.kind === 'pane-blocked' || card.kind === 'pane-ready' || (card.kind === 'notify' && card.urgency === 'info'))) this.hub.dismiss(a.id);
         return ok ? undefined : { ok: false, message: "Couldn't open Pane" };
@@ -415,6 +448,7 @@ export class Agents {
   /** The person's cleaned words for a card (D5). */
   async reply(cardId: string, text: string, raw: string): Promise<{ ok: boolean; message: string }> {
     const card = this.hub.queue.get(cardId);
+    if (card && (this.hub.queue.elsewhere(card) || this.hub.sending.has(cardId))) return { ok: false, message: 'Card unavailable' };
     const r = await this.hub.reply(cardId, text, raw);
     return card ? this.deliver(card, r, text) : r;
   }
@@ -423,6 +457,7 @@ export class Agents {
   private async deliver(card: Card, r: { ok: boolean; message: string }, text: string): Promise<{ ok: boolean; message: string }> {
     if (r.ok || !card.target) return r;
     await this.host.copy(text).catch(() => undefined);
+    if (card.remote) return { ok: false, message: "Couldn't send · reply copied" };
     this.host.allowForeground();
     await this.pane.open(card.target.paneId, card.target.panelId);
     return r;

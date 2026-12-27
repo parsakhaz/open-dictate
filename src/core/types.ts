@@ -138,6 +138,9 @@ export interface Settings {
   agentChime: boolean;
   /** "Show Pane's agent alerts on the pill": Dictate follows Pane's blocked and finished tabs. Off by default, so Pane keeps its own notifications. */
   agentPaneAlerts: boolean;
+  agentWorkspaces: boolean;
+  /** Last workspace pause or resume, kept so a sleeping computer can catch up. */
+  workspacePause: { at: number; paused: boolean };
   /** Agents may ask to read dictation history, with consent on the pill each time. Off by default. */
   agentHistory: boolean;
   /** The surfaces' own sections of Settings → Agents, each defined and checked in src/core/sections/. */

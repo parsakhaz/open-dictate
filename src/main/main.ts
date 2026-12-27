@@ -1161,6 +1161,10 @@ function rebuildTrayMenu(): void {
       settings.agentAlertsPaused
         ? { label: `Resume cards${pausedNote()}`, click: () => agents?.setPaused(false) }
         : { label: 'Pause cards', submenu: [{ label: 'For 30 minutes', click: () => agents?.setPaused(true, 30) }, { label: 'For 1 hour', click: () => agents?.setPaused(true, 60) }, { label: 'Until I resume', click: () => agents?.setPaused(true) }] },
+      ...(settings.agentWorkspaces ? [{
+        label: settings.workspacePause.paused ? 'Resume cards everywhere' : 'Pause cards everywhere',
+        click: () => updateSettings({ workspacePause: { at: Math.max(Date.now(), settings.workspacePause.at + 1), paused: !settings.workspacePause.paused } }),
+      }] : []),
       { type: 'separator' },
       { label: 'Getting started…', click: () => openSettings('start') },
       { label: 'Settings…', click: () => openSettings() },
@@ -1374,7 +1378,8 @@ function updateSettings(patch: Partial<Settings>): void {
   if (patch.agentsEnabled !== undefined && patch.agentsEnabled !== before.agentsEnabled) void agents?.applyRegistration().then(() => pushState());
   if (patch.agentPaneAlerts !== undefined && patch.agentPaneAlerts !== before.agentPaneAlerts) agents?.applyPaneWatch();
   if (before.agentHistory && !settings.agentHistory) agents?.hub.historyAccessOff();
-  if (patch.agentAlertsPaused !== undefined || patch.agentAlertsResumeAt !== undefined) agents?.applyPause();
+  if (before.agentWorkspaces !== settings.agentWorkspaces) agents?.applyWorkspaces();
+  else if (patch.agentAlertsPaused !== undefined || patch.agentAlertsResumeAt !== undefined || patch.workspacePause) agents?.applyPause();
   if (patch.portableShortcut !== undefined || patch.portableShortcutEnabled !== undefined) applyPortableShortcut();
   if (['cleanup', 'llamaServer', 'modelsDir', 'vocabulary', 'batteryEmberonOnly', 'batteryUnloadMinutes'].some((k) => k in patch)) cleanup.update(settings);
   if ((patch.modelsDir && patch.modelsDir !== before.modelsDir) || (patch.sttThreads && patch.sttThreads !== before.sttThreads)) restartStt();
@@ -1855,6 +1860,7 @@ function startAgents(): void {
   agents = new Agents({
     userData: userData(),
     appRoot: appRoot(),
+    idleSeconds: () => powerMonitor.getSystemIdleState(60) === 'locked' ? null : powerMonitor.getSystemIdleTime(),
     log,
     settings: () => settings,
     update: (patch) => updateSettings(patch),
@@ -1885,7 +1891,7 @@ function startAgents(): void {
     trayChanged: () => rebuildTrayMenu(),
     stateChanged: () => pushState(),
   });
-  agents.applyPause();
+  agents.applyWorkspaces();
   void agents.start().catch((e) => log('error', `agents did not start: ${(e as Error).message}`));
   startSurfaces(agents);
 }
