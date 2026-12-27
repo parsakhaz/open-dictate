@@ -115,7 +115,8 @@ export const looksLikeNoTextTarget = (target: number): boolean => !platformCapab
 export const caretRect = () => platformCapabilities().targetTracking ? nativeDesktop().caretRect() : null;
 export const hasTextCaret = (target: number): boolean => platformCapabilities().targetTracking && nativeDesktop().hasTextCaret(target);
 function inject<T>(send: () => T): T {
-  if (process.platform === 'win32') return send();
+  // The Windows hook knows our events by their marker, and the Mac adapter names each one it posts.
+  if (process.platform === 'win32' || process.platform === 'darwin') return send();
   silenceGeneratedInput();
   try { return send(); } finally { silenceGeneratedInput(); }
 }

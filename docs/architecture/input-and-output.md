@@ -13,7 +13,7 @@ Every platform feeds the same `{ type: 'key', vk, down, t }` events into main's 
 | Linux X11 | `uiohook-napi` in main | No | Same as macOS. Focus and paste go through `xdotool` ([src/native/x11.ts](../../src/native/x11.ts)). |
 | Linux Wayland | None | — | The compositor does not expose global key-up events. An optional desktop shortcut is registered with `globalShortcut` (the portal) and can only toggle. |
 
-On macOS and X11, events that arrive within 100 ms of Dictate's own injected keystrokes are ignored ([src/native/generated-input.ts](../../src/native/generated-input.ts)), so a paste cannot retrigger a Cmd or Ctrl dictation key. The tray's Start/Finish and the Settings buttons work on every desktop and share the hotkey machine's toggle state.
+On macOS and X11, Dictate's own keystrokes come back through the hook and are ignored ([src/native/generated-input.ts](../../src/native/generated-input.ts)), so a paste cannot retrigger a Cmd or Ctrl dictation key. On macOS, Dictate skips only the key events it sent, so a key you press or release during a paste still counts. On X11 it skips every event within 100 ms of a paste, because `xdotool` chooses which keys it sends. On macOS, the hook library also reports a modifier released while its twin is held (left Shift up, right Shift still down) as a second press; Dictate reads that as the release. The tray's Start/Finish and the Settings buttons work on every desktop and share the hotkey machine's toggle state.
 
 **What the Windows hook swallows** (configured from main with `config`, `recording` and `capture` messages):
 
