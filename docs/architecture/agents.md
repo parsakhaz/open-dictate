@@ -150,6 +150,8 @@ The computer running the agent owns the request. It picks the most recently used
 
 The owner offers each card to one peer at a time. Before moving it, the owner waits for that peer to see the withdrawal or for the last offer to expire after ten seconds. Only the computer showing a card that needs you can chime, if you enabled chimes there. It repeats the dismissal or answer under the same ID until the owner confirms receipt or the offer expires. A network interruption can delay a handoff or lose an unconfirmed answer.
 
+Turning off **Follow me across computers** stops sharing activity and new cards immediately. Dictate allows up to 40 seconds for a reply already in progress to finish before it closes the exchange.
+
 This covers MCP `notify` and `ask` and the Pane alerts enabled on the originating computer. CLI requests, richer cards, history consent and `read_history` stay local. Dictate transcribes and cleans a spoken reply where you speak. After the two-second preview, a tab reply uses `runpane workspace <name> agents send`. An `ask` returns through the waiting MCP call with the cleaned text in both text fields. Only the computer where you spoke keeps the raw transcript.
 
 **Open** uses a matching local Pane tab when available. Otherwise **Open on** the named computer brings the tab forward there. **Copy link** copies its `pane://` URL for use where Pane knows that tab.

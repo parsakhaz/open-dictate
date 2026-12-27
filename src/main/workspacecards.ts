@@ -122,21 +122,28 @@ export class WorkspaceCards {
     this.poll();
   }
 
-  /** Stop publishing now. Accept final answers during the last outstanding display lease. */
+  /** Withdraw offers and presence immediately. Finish only exchanges already in flight. */
   disable(): void {
     if (!this.timer || this.disabling) return;
     for (const peer of this.peers) this.forget(peer);
-    for (const id of this.copies.keys()) this.host.hub.queue.remove(id);
-    this.copies.clear();
-    const until = Math.max(0, ...[...this.routes.values()].filter((r) => r.peer).map((r) => r.offeredAt + LEASE));
-    if (until <= Date.now()) {
+    this.active = false;
+    for (const [id, copy] of this.copies) {
+      if (copy.result || this.host.hub.sending.has(id)) continue;
+      this.copies.delete(id);
+      this.host.hub.queue.remove(id);
+    }
+    const pending = new Set([...this.copies.values()].map((copy) => copy.card.remote!));
+    for (const route of this.routes.values()) if (route.peer) pending.add(route.peer);
+    this.peers = this.peers.filter((peer) => pending.has(peer));
+    if (!pending.size) {
       this.stop();
       return;
     }
+    // Bound shutdown even if a peer disappears during Pane's 20 second send timeout.
     this.disabling = setTimeout(() => {
       this.stop();
       this.host.render();
-    }, until - Date.now());
+    }, LEASE + 20_000 + LEASE);
   }
 
   private expired(id: string): boolean {
@@ -149,7 +156,8 @@ export class WorkspaceCards {
     let due = Infinity;
     let changed = false;
     for (const [id, copy] of this.copies) {
-      if (!this.expired(id)) due = Math.min(due, copy.at + LEASE);
+      const until = (copy.result ? copy.resultAt ?? Date.now() : copy.at) + LEASE;
+      if (until > Date.now()) due = Math.min(due, until);
       else if (!this.host.hub.sending.has(id)) {
         this.copies.delete(id);
         if (this.host.hub.queue.remove(id)) changed = true;
@@ -213,8 +221,7 @@ export class WorkspaceCards {
       states.forEach((s, i) => {
         if (s && Math.abs(Date.now() - s.at) < LEASE) live.set(peers[i], s);
       });
-      if (this.disabling) this.collect(live);
-      else this.sync(live);
+      this.sync(live);
     }).catch(() => this.host.warn()).finally(() => { this.reading = false; });
   }
 
@@ -254,16 +261,19 @@ export class WorkspaceCards {
   private sync(live: Map<string, Snapshot>): void {
     const { hub, settings, idle } = this.host;
     const now = Date.now();
-    let pause = settings().workspacePause;
-    for (const s of live.values()) {
-      if (s.pause.at > pause.at || (s.pause.at === pause.at && s.pause.paused)) pause = s.pause;
+    let pause = { at: 0, paused: false };
+    if (!this.disabling) {
+      pause = settings().workspacePause;
+      for (const s of live.values()) {
+        if (s.pause.at > pause.at || (s.pause.at === pause.at && s.pause.paused)) pause = s.pause;
+      }
+      if (pause.at !== settings().workspacePause.at || pause.paused !== settings().workspacePause.paused) this.host.update({ workspacePause: pause });
     }
-    if (pause.at !== settings().workspacePause.at || pause.paused !== settings().workspacePause.paused) this.host.update({ workspacePause: pause });
-    const seconds = idle();
+    const seconds = this.disabling ? null : idle();
     const activeAt = seconds === null || settings().agentAlertsPaused ? 0 : now - seconds * 1000;
     let latest = now - ACTIVE;
     let destination: string | undefined;
-    if (!pause.paused) {
+    if (!this.disabling && !pause.paused) {
       if (activeAt > latest) { latest = activeAt; destination = this.self; }
       for (const [peer, s] of live) {
         // A one-way connection can read presence but cannot deliver a card or return its answer.
@@ -281,12 +291,21 @@ export class WorkspaceCards {
     for (const c of hub.queue.list()) {
       if (!shared(c)) continue;
       let route = this.routes.get(c.id);
+      if (this.disabling && !route?.peer) continue;
       if (!route) {
         route = { id: randomUUID(), offeredAt: 0, here: false };
         this.routes.set(c.id, route);
       }
       const previous = route.peer ? live.get(route.peer) : undefined;
       const receipt = previous?.receipts.find((r) => r.id === route.id);
+      if (this.disabling) {
+        // Allow a final click just before expiry to reach the next two polls.
+        if (!receipt?.busy && ((previous?.through ?? 0) > route.offeredAt || now >= route.offeredAt + LEASE + 2 * POLL)) {
+          this.routes.delete(c.id);
+          changed = true;
+        }
+        continue;
+      }
       // Stop renewing before moving. Wait for the peer to observe withdrawal or its last lease to expire.
       let next = c.snoozedUntil || c.parked || c.quiet || hub.queue.replyingTo === c.id || hub.sending.has(c.id) ? this.self : destination;
       if (receipt?.busy || (c.snoozedUntil && receipt?.snoozedUntil)) next = route.peer;
@@ -303,6 +322,11 @@ export class WorkspaceCards {
         const { kind, urgency, source, title, message, choices, target, link, createdAt } = c;
         outgoing.get(route.peer)!.offers.push({ id: route.id, kind, urgency, source, title, message, choices, target, link, createdAt });
       }
+    }
+    if (this.disabling && !this.copies.size && ![...this.routes.values()].some((r) => r.peer)) {
+      this.stop();
+      this.host.render();
+      return;
     }
     if (changed) this.host.render();
     this.expire();
@@ -356,7 +380,7 @@ export class WorkspaceCards {
       // read a snapshot containing it, even when the owner has stopped offering the card.
       if (!c) copy.result ??= { id, dismissed: true };
       const pending = copy.result && (!copy.resultAt || !peer || peer.through < copy.resultAt);
-      if (peer && !peer.offers.some((o) => o?.id === id) && !pending && !busy && !c?.snoozedUntil) {
+      if (peer && (this.disabling || !peer.offers.some((o) => o?.id === id)) && !pending && !busy && !c?.snoozedUntil) {
         this.copies.delete(id);
         if (hub.queue.remove(id)) changed = true;
         continue;

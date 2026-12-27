@@ -260,11 +260,49 @@ it('waits out the last offer on opt-out and expires the remote copy during a sta
   await advance(6);
   expect(a.top()).toBeNull();
   expect(b.top()?.id).toBe(id);
-  await advance(5);
+  await advance(9);
   expect(b.top()).toBeNull();
   expect(a.top()?.title).toBe('Review this build');
   await b.app.action({ id, action: 'open' });
   expect(b.commands).toEqual([]);
+});
+
+it.each(['owner', 'receiver'])('preserves an accepted answer when the %s turns off routing', async (side) => {
+  const a = computer('A', 80, true);
+  const b = computer('B', 0);
+  await start();
+  const answer = a.app.hub.call(session, 'ask', { question: 'Where?', choices: ['Here'] }, new AbortController().signal);
+  await advance();
+  if (side === 'owner') {
+    a.update({ agentWorkspaces: false });
+    a.machine.online = false; // B misses the withdrawal and can still act during its last lease.
+    await advance(9);
+  }
+  await b.app.action({ id: b.top()!.id, action: 'choose', value: 'Here' });
+  if (side === 'receiver') b.update({ agentWorkspaces: false });
+  await advance(16);
+  expect(a.app.hub.queue.list()).toEqual([]);
+  expect(await answer).toMatchObject({ answered: true, choice: 'Here' });
+});
+
+it('lets an accepted tab send finish past display expiry when the owner turns off routing', async () => {
+  const a = computer('A', 80, true);
+  const b = computer('B', 0);
+  await start();
+  await a.notify();
+  await advance();
+  let finish!: (ok: boolean) => void;
+  b.machine.send = new Promise((resolve) => { finish = resolve; });
+  const send = b.app.reply(b.top()!.id, 'Continue', 'continue');
+  await advance(2);
+  a.update({ agentWorkspaces: false });
+  await advance(11);
+  expect(a.top()).toBeNull();
+  finish(true);
+  expect(await send).toMatchObject({ ok: true });
+  await advance();
+  expect(a.app.hub.queue.list()).toEqual([]);
+  expect(b.commands).toHaveLength(1);
 });
 
 it('honors the full snooze when switching away from a locked computer', async () => {
