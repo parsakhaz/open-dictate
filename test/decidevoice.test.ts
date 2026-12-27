@@ -66,6 +66,9 @@ describe('an approval card', () => {
     const yes = await setup().raise('approve', { title: 'Approve the plan' });
     await yes.say('Yes');
     expect(await yes.result).toMatchObject({ approved: true });
+    const lgtm = await setup().raise('approve', { title: 'Approve the plan' });
+    await lgtm.say('Looks good to me, ship it.');
+    expect(await lgtm.result).toMatchObject({ approved: true });
     const change = await setup().raise('approve', { title: 'Approve the plan' });
     await change.say('Um, skip the email');
     expect(await change.result).toMatchObject({ approved: false, changes: 'Um, skip the email' });

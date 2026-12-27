@@ -87,6 +87,12 @@ function needed(label: string): string[] {
   return meaningful.length ? meaningful : lettered.length ? lettered : all;
 }
 
+/** For each option, whether another one needs the same words: "Node 20" and "Node 22" are both just "node". */
+function alike(q: DecideQuestion): boolean[] {
+  const short = q.options.map((o) => needed(o.label).join(' '));
+  return short.map((s) => short.filter((x) => x === s).length > 1);
+}
+
 interface Mention {
   start: number;
   end: number;
@@ -96,9 +102,11 @@ interface Mention {
   options?: { q: number; o: number }[];
   /** An option number or ordinal heard, 1-based. */
   index?: number;
+  /** The index is a number on its own ("3"), not "option 3". */
+  bare?: boolean;
 }
 
-/** Where `need` is heard in `said`, in order with at most GAP words between, from the earliest start. */
+/** Where `need` is heard in `said`, in order with at most GAP words between and no other number, from the earliest start. */
 function find(said: string[], need: string[]): { start: number; end: number; own: number[] }[] {
   const out: { start: number; end: number; own: number[] }[] = [];
   for (let i = 0; i < said.length; i++) {
@@ -108,7 +116,7 @@ function find(said: string[], need: string[]): { start: number; end: number; own
     let ok = true;
     for (const w of need.slice(1)) {
       let j = at + 1;
-      while (j < said.length && j - at - 1 <= GAP && said[j] !== w) j++;
+      while (j < said.length && j - at - 1 <= GAP && said[j] !== w && !isNum(said[j])) j++;
       if (j >= said.length || said[j] !== w) {
         ok = false;
         break;
@@ -128,9 +136,15 @@ function mentions(text: string, questions: DecideQuestion[]): { found: Mention[]
   const found: Mention[] = [];
   // Labels first, longest first, so "charge failed" wins over "failed".
   const labels = new Map<string, { need: string[]; options: { q: number; o: number }[] }>();
+  /** The numbers in labels that are otherwise alike, and the options each one is in. */
+  const numbers = new Map<string, { q: number; o: number }[]>();
   questions.forEach((q, qi) => {
+    const same = alike(q);
     q.options.forEach((o, oi) => {
-      const need = needed(o.label);
+      // Options that are alike need every word heard, or the number that tells them apart (below).
+      const all = words(o.label).map(norm);
+      const need = same[oi] ? all : needed(o.label);
+      if (same[oi]) for (const n of new Set(all.filter(isNum))) numbers.set(n, [...(numbers.get(n) ?? []), { q: qi, o: oi }]);
       if (!need.length) return;
       const k = need.join(' ');
       const e = labels.get(k) ?? { need, options: [] };
@@ -174,9 +188,18 @@ function mentions(text: string, questions: DecideQuestion[]): { found: Mention[]
       if (!free(i, end)) continue;
       take(i, end);
       found.push({ start: i, end, index: ORDINALS[w] });
-    } else if (isNum(w) && Number(w) >= 1 && Number(w) <= 4) {
-      take(i, i);
-      found.push({ start: i, end: i, index: Number(w) });
+    } else if (isNum(w)) {
+      // After "option" it counts the options. On its own it is a label's number ("22", "3 days") where one has it.
+      const bare = !PICKERS.has(raw[i - 1]);
+      const named = bare ? numbers.get(w) : undefined;
+      if (named) {
+        // The 3 of "Python 3.11" and "Python 3.12" tells nothing apart.
+        const options = named.filter((c) => named.filter((d) => d.q === c.q).length === 1);
+        if (options.length) found.push({ start: i, end: i, options });
+      } else if (Number(w) >= 1 && Number(w) <= 4) {
+        take(i, i);
+        found.push({ start: i, end: i, index: Number(w), bare });
+      }
     } else if (PICKERS.has(w) && next && NUMBER_WORDS[next] && !taken[i + 1]) {
       take(i, i + 1);
       found.push({ start: i, end: i + 1, index: Number(NUMBER_WORDS[next]) });
@@ -222,7 +245,8 @@ export function matchAnswers(text: string, questions: DecideQuestion[], answered
     } else if (m.index) {
       const k = m.index;
       const q = questions.findIndex((x, i) => !touched.has(i) && !answered[i] && x.options.length >= k);
-      if (q >= 0) touched.set(q, [questions[q].options[k - 1].label]);
+      // "3 days" is not the third of "Keep 1 day", "Keep 5 days" and "Keep 7 days".
+      if (q >= 0 && !(m.bare && alike(questions[q]).includes(true))) touched.set(q, [questions[q].options[k - 1].label]);
     }
   }
   const fills = [...touched.entries()].sort((a, b) => a[0] - b[0]).map(([q, picked]) => ({ q, picked }));
@@ -232,13 +256,17 @@ export function matchAnswers(text: string, questions: DecideQuestion[], answered
   return words_ && q >= 0 ? { fills: [], other: { q, text: words_ } } : { fills: [] };
 }
 
-const LEAD = new Set(['ok', 'okay', 'yes', 'yeah', 'yep', 'sure', 'alright', 'right', 'so', 'um', 'uh', 'great', 'cool', 'fine']);
+const LEAD = new Set(['ok', 'okay', 'yes', 'yeah', 'yep', 'sure', 'alright', 'right', 'so', 'um', 'uh', 'great', 'cool', 'fine', 'perfect']);
 /** Words that say nothing yet: alone they are no yes, and a sentence that ends on one isn't finished ("OK, so…"). */
 const PAUSE = new Set(['so', 'um', 'uh', 'er', 'erm', 'hm', 'hmm']);
 const TRAIL = new Set(['please', 'thanks', 'thank', 'you', 'now', 'then']);
-const APPROVALS = new Set(['approve', 'approved', 'approve it', 'approve that', 'approve this', 'i approve', 'go ahead', 'go for it', 'looks good', 'look good', 'lgtm', 'ship it', 'do it', 'sounds good', 'that works', 'all good', 'yes']);
+/** What approves by itself. */
+const APPROVES = "(?:i )?approved?(?: (?:it|that|this|the plan))?|go ahead|go for it|(?:looks?|sounds) (?:good|great)(?: to me)?|lgtm|(?:let s |lets )?(?:ship|do) (?:it|that)|that works(?: for me)?|(?:that s|thats|that is) (?:fine|good|great|perfect)|all good";
+const BETWEEN = `(?: (?:${['and', ...LEAD, ...TRAIL].join('|')}))*`;
+/** One or more of them and nothing else: "looks good, ship it", "go ahead and approve it". */
+const ONLY_APPROVES = new RegExp(`^(?:(?:and|please) )*(?:${APPROVES})(?:${BETWEEN} (?:${APPROVES}))*$`);
 
-/** The words only approve ("approve", "go ahead", "yes, looks good please"): anything else is a change request. */
+/** The words only approve ("approve", "yes, looks good to me, ship it please"): anything else is a change request. */
 export function isApproval(text: string): boolean {
   const w = words(text);
   let s = 0;
@@ -246,7 +274,7 @@ export function isApproval(text: string): boolean {
   while (s < e && LEAD.has(w[s])) s++;
   while (e > s && TRAIL.has(w[e - 1])) e--;
   const core = w.slice(s, e).join(' ');
-  return core ? APPROVALS.has(core) : e > 0 && !PAUSE.has(w[e - 1]);
+  return core ? ONLY_APPROVES.test(core) : e > 0 && !PAUSE.has(w[e - 1]);
 }
 
 /** The words say nothing yet ("Um.", "OK, so…"): neither an approval nor a change, so the card stays and asks again. */
