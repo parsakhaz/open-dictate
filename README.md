@@ -81,6 +81,8 @@ MCP `ask` and `notify` cards and any Pane alerts you enabled follow your most re
 
 Hold your dictation key over a card to answer. You have two seconds to press Esc before Dictate sends your reply. If Pane can’t show the tab here, use **Open on** the named computer or **Copy link**. [How routing works](docs/architecture/agents.md#cards-across-computers)
 
+![An agent question from a MacBook with controls to open the tab there, copy its link or reply](docs/media/workspace-card.png)
+
 ## Privacy
 
 - **Speech recognition and cleanup run locally.** There is no account and no telemetry.

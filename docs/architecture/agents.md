@@ -142,6 +142,8 @@ Opening a card runs `runpane links open pane://open?pane=…&panel=… --yes`. O
 
 Turn on **Settings → Agents → Follow me across computers** on each computer. This setting is off by default. Run `runpane workspace list --json` on both computers to check that Pane can reach each one from the other. Dictate uses the names Pane reports for machines marked `mine`, `online` and `joined`.
 
+![Follow me across computers in Agents settings](../media/workspace-settings.png)
+
 [WorkspaceCards](../../src/main/workspacecards.ts) checks that list every 30 seconds. Every two seconds it writes a snapshot per peer under `~/.dictate-workspaces/` and reads its counterpart with `runpane workspace <name> read`. Each file holds the last input time, pause state, cards for that peer and acknowledgements. Dictate replaces it as cards clear and removes it on normal shutdown. A crash can leave a stale file. The computers need synchronized clocks.
 
 The computer running the agent owns the request. It picks the most recently used computer with input in the last minute, skipping locked, unreachable and locally paused computers. A card waits when none qualifies. **Pause cards everywhere** and **Resume cards everywhere** in the tray sync the latest choice, including when a computer reconnects. Each computer keeps its own **Pause cards** setting.
