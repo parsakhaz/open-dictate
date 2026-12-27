@@ -13,50 +13,36 @@ import { foregroundWindow, isWindow, platformCapabilities, sendCtrlV, setForegro
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 function assert(value: unknown, message: string): asserts value { if (!value) throw new Error(message); }
 
-async function physicalRightCtrl(): Promise<void> {
+/** One Right Ctrl event from the OS, as the person's keyboard would send it. */
+function rightCtrl(down: boolean): void {
   if (process.platform === 'win32') {
     const user = koffi.load('user32.dll');
-    const ki = koffi.struct('QA_KEYBDINPUT', { vk: 'uint16', scan: 'uint16', flags: 'uint32', time: 'uint32', extra: 'uintptr' });
-    const mi = koffi.struct('QA_MOUSEINPUT', { x: 'int32', y: 'int32', data: 'uint32', flags: 'uint32', time: 'uint32', extra: 'uintptr' });
-    const input = koffi.struct('QA_INPUT', { type: 'uint32', data: koffi.union('QA_INPUT_UNION', { ki, mi }) });
+    const ki = koffi.struct({ vk: 'uint16', scan: 'uint16', flags: 'uint32', time: 'uint32', extra: 'uintptr' });
+    const mi = koffi.struct({ x: 'int32', y: 'int32', data: 'uint32', flags: 'uint32', time: 'uint32', extra: 'uintptr' });
+    const input = koffi.struct({ type: 'uint32', data: koffi.union({ ki, mi }) });
     const send = user.func('__stdcall', 'SendInput', 'uint32', ['uint32', koffi.pointer(input), 'int32']);
-    const stroke = (up: boolean) => ({ type: 1, data: { ki: { vk: 0xa3, scan: 0, flags: 1 | (up ? 2 : 0), time: 0, extra: 0 } } });
-    assert(send(1, [stroke(false)], koffi.sizeof(input)) === 1, 'SendInput rejected Right Ctrl down');
-    await wait(60);
-    assert(send(1, [stroke(true)], koffi.sizeof(input)) === 1, 'SendInput rejected Right Ctrl up');
+    const stroke = { type: 1, data: { ki: { vk: 0xa3, scan: 0, flags: 1 | (down ? 0 : 2), time: 0, extra: 0 } } };
+    assert(send(1, [stroke], koffi.sizeof(input)) === 1, 'SendInput rejected Right Ctrl');
   } else if (process.platform === 'darwin') {
     const cg = koffi.load('/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics');
     const cf = koffi.load('/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation');
-    const create = cg.func('CGEventCreateKeyboardEvent', 'void *', ['void *', 'uint16', 'bool']);
-    const flags = cg.func('CGEventSetFlags', 'void', ['void *', 'uint64']);
-    const post = cg.func('CGEventPost', 'void', ['uint32', 'void *']);
-    const release = cf.func('CFRelease', 'void', ['void *']);
-    for (const down of [true, false]) {
-      const event = create(null, 62, down);
-      assert(event, 'Quartz could not construct Right Ctrl');
-      try { flags(event, down ? 1 << 18 : 0); post(0, event); } finally { release(event); }
-      await wait(60);
-    }
+    const event = cg.func('CGEventCreateKeyboardEvent', 'void *', ['void *', 'uint16', 'bool'])(null, 62, down);
+    assert(event, 'Quartz could not construct Right Ctrl');
+    try {
+      cg.func('CGEventSetFlags', 'void', ['void *', 'uint64'])(event, down ? 1 << 18 : 0);
+      cg.func('CGEventPost', 'void', ['uint32', 'void *'])(0, event);
+    } finally { cf.func('CFRelease', 'void', ['void *'])(event); }
   } else {
     const x11 = koffi.load('libX11.so.6');
     const xtst = koffi.load('libXtst.so.6');
-    const open = x11.func('XOpenDisplay', 'void *', ['str']);
-    const close = x11.func('XCloseDisplay', 'int', ['void *']);
-    const symbol = x11.func('XStringToKeysym', 'ulong', ['str']);
-    const code = x11.func('XKeysymToKeycode', 'uint8', ['void *', 'ulong']);
-    const sync = x11.func('XSync', 'int', ['void *', 'bool']);
-    const send = xtst.func('XTestFakeKeyEvent', 'int', ['void *', 'uint', 'bool', 'ulong']);
-    const display = open(process.env.DISPLAY ?? null);
+    const display = x11.func('XOpenDisplay', 'void *', ['str'])(process.env.DISPLAY ?? null);
     assert(display, 'XTest could not open the current display');
     try {
-      const ctrl = code(display, symbol('Control_R'));
+      const ctrl = x11.func('XKeysymToKeycode', 'uint8', ['void *', 'ulong'])(display, x11.func('XStringToKeysym', 'ulong', ['str'])('Control_R'));
       assert(ctrl, 'X11 keyboard has no Right Ctrl mapping');
-      for (const down of [true, false]) {
-        assert(send(display, ctrl, down, 0), 'XTest rejected Right Ctrl');
-        sync(display, false);
-        await wait(60);
-      }
-    } finally { close(display); }
+      assert(xtst.func('XTestFakeKeyEvent', 'int', ['void *', 'uint', 'bool', 'ulong'])(display, ctrl, down, 0), 'XTest rejected Right Ctrl');
+      x11.func('XSync', 'int', ['void *', 'bool'])(display, false);
+    } finally { x11.func('XCloseDisplay', 'int', ['void *'])(display); }
   }
 }
 
@@ -137,18 +123,37 @@ async function run(): Promise<void> {
     for (let i = 0; i < 40 && !events.some((event) => event.type === 'ready'); i++) await wait(50);
     assert(events.some((event) => event.type === 'ready'), `Native hook never became ready: ${JSON.stringify(events)}`);
     await wait(200);
-    await physicalRightCtrl();
+    rightCtrl(true);
+    await wait(60);
+    rightCtrl(false);
     await wait(200);
     assert(events.some((event) => event.type === 'key' && event.vk === 0xa3 && event.down), `Native hook missed Right Ctrl down: ${JSON.stringify(events)}`);
     assert(events.some((event) => event.type === 'key' && event.vk === 0xa3 && !event.down), 'Native hook missed Right Ctrl up');
     assert(!events.some((event) => event.type === 'key' && event.vk === 0xa2), 'Physical Right Ctrl produced an unexpected left-side modifier');
     checks.push('native physical Right Ctrl down/up through real hook');
     // Dictate's own keys go through the same hook, and must not come back as the person's.
-    const before = events.length;
+    let seen = events.length;
+    const heard = () => events.slice(seen).flatMap((event) => event.type === 'key' ? [`${event.vk.toString(16)} ${event.down ? 'down' : 'up'}`] : []).join(', ');
     assert(sendCtrlV() === 4 && typeText('a\n'), 'Native input rejected while the hook runs');
     await wait(300);
-    assert(!events.slice(before).some((event) => event.type === 'key'), `Dictate heard its own keys: ${JSON.stringify(events.slice(before))}`);
+    assert(heard() === '', `Dictate heard its own keys: ${heard()}`);
     checks.push('own paste and typing ignored by the hook');
+    // The person's keys during a paste still count: the dictation key let go, then pressed for the next dictation.
+    seen = events.length;
+    rightCtrl(true);
+    await wait(300);
+    assert(sendCtrlV() === 4, 'Native paste rejected while Right Ctrl is held');
+    rightCtrl(false);
+    await wait(300);
+    assert(heard() === 'a3 down, a3 up', `Right Ctrl let go during a paste, heard as: ${heard()}`);
+    seen = events.length;
+    assert(sendCtrlV() === 4, 'Native paste rejected');
+    rightCtrl(true);
+    await wait(300);
+    rightCtrl(false);
+    await wait(300);
+    assert(heard() === 'a3 down, a3 up', `Right Ctrl pressed during a paste, heard as: ${heard()}`);
+    checks.push('keys pressed and released during a paste heard by the hook');
     hook.stop(); hook = undefined;
     report.events = events;
     fs.writeFileSync(`${reportPath}.png`, (await target.webContents.capturePage()).toPNG());
