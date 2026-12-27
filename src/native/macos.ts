@@ -34,6 +34,7 @@ export function createMacDesktop(): DesktopAdapter & { batterySaverOn(): boolean
   const canPost = cg.func('CGPreflightPostEventAccess', 'bool', []);
   const requestListen = cg.func('CGRequestListenEventAccess', 'bool', []);
   const UTF8 = 0x08000100;
+  const NO_VALUE = -25212; // kAXErrorNoValue
   const commandFlag = 1 << 20;
 
   const foregroundWindow = () => {
@@ -56,21 +57,29 @@ export function createMacDesktop(): DesktopAdapter & { batterySaverOn(): boolean
       return true;
     } finally { release(e); }
   }
-  function focusedRole(pid: number): string {
+  /** The role of the app's focused element: '' if it can't be read, undefined while the app names none. */
+  function focusedRole(pid: number): string | undefined {
     const app = createAX(pid);
     if (!app) return '';
     const focusedName = string(null, 'AXFocusedUIElement', UTF8);
     const roleName = string(null, 'AXRole', UTF8);
+    const appRole = [null];
     const focused = [null];
     const role = [null];
     try {
-      if (attribute(app, focusedName, focused) !== 0 || !focused[0]) return '';
+      // Chromium apps (Chrome, Slack, VS Code) describe their pages only once someone has read the app's own role, and
+      // need a moment to start. Until then they name no focused element, whatever has the focus.
+      if (attribute(app, roleName, appRole) !== 0) return '';
+      const error = attribute(app, focusedName, focused);
+      if (error === NO_VALUE) return undefined;
+      if (error !== 0 || !focused[0]) return '';
       if (attribute(focused[0], roleName, role) !== 0 || !role[0]) return '';
       const buf = Buffer.alloc(256);
       return stringToBuffer(role[0], buf, buf.length, UTF8) ? buf.toString('utf8').replace(/\0.*$/s, '') : '';
     } finally {
       if (role[0]) release(role[0]);
       if (focused[0]) release(focused[0]);
+      if (appRole[0]) release(appRole[0]);
       release(focusedName); release(roleName); release(app);
     }
   }
@@ -89,7 +98,11 @@ export function createMacDesktop(): DesktopAdapter & { batterySaverOn(): boolean
     windowClass: () => '',
     looksLikeNoTextTarget: (pid) => !live(pid),
     caretRect: () => null,
-    hasTextCaret: (pid) => foregroundWindow() === pid && ['AXTextField', 'AXTextArea', 'AXComboBox', 'AXSearchField'].includes(focusedRole(pid)),
+    hasTextCaret: (pid) => {
+      if (foregroundWindow() !== pid) return false;
+      const role = focusedRole(pid);
+      return role === undefined ? undefined : ['AXTextField', 'AXTextArea', 'AXComboBox', 'AXSearchField'].includes(role);
+    },
     sendCtrlV: () => {
       // Modifier events carry the flag through V up, followed by a clean Command up.
       const accepted = [event(55, true, commandFlag), event(9, true, commandFlag), event(9, false, commandFlag), event(55, false)];

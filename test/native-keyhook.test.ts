@@ -11,7 +11,10 @@ class NativeSource extends EventEmitter {
   stop() { this.stops++; }
 }
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+});
 
 describe('portable keyboard hook', () => {
   it('does not feed its own injected paste back into the dictation hotkeys', () => {
@@ -68,6 +71,63 @@ describe('portable keyboard hook', () => {
     h.now.mockReturnValue(7000);
     h.down(SCAN.v);
     expect(h.keys).toEqual(['56 down']);
+  });
+
+  describe('during an X11 paste, whose keys xdotool chooses', () => {
+    const X = { ctrl: 29, v: 47, a: 30, rightCtrl: 3613 };
+    function pasting() {
+      vi.useFakeTimers();
+      silenceGeneratedInput(0); // the last test's paste is over
+      const source = new NativeSource();
+      const keys: string[] = [];
+      new PortableKeyHook(source, (e) => e.type === 'key' && keys.push(`${e.vk.toString(16)} ${e.down ? 'down' : 'up'}`)).start();
+      const down = (keycode: number) => source.emit('keydown', { keycode });
+      const up = (keycode: number) => source.emit('keyup', { keycode });
+      /** What xdotool sends for Ctrl+V: it lifts the modifiers that are held, and presses them again afterwards. */
+      const xdotool = (held: number[] = []) => {
+        silenceGeneratedInput();
+        for (const k of held) up(k);
+        down(X.ctrl);
+        down(X.v);
+        up(X.ctrl);
+        up(X.v);
+        for (const k of held) down(k);
+      };
+      return { keys, down, up, xdotool };
+    }
+
+    it("hears the person's keys and none of xdotool's", () => {
+      const h = pasting();
+      h.down(X.a);
+      h.xdotool();
+      h.up(X.a); // let go mid-paste: lost, it would count as held and block the dictation key
+      h.down(X.rightCtrl); // the next dictation starts mid-paste
+      vi.advanceTimersByTime(150);
+      expect(h.keys).toEqual(['41 down', '41 up', 'a3 down']);
+    });
+
+    it('keeps a dictation key held through the paste down, and hears it let go', () => {
+      const h = pasting();
+      h.down(X.rightCtrl);
+      h.xdotool([X.rightCtrl]);
+      vi.advanceTimersByTime(150);
+      expect(h.keys).toEqual(['a3 down']);
+      h.xdotool([X.rightCtrl]);
+      h.up(X.rightCtrl);
+      vi.advanceTimersByTime(150);
+      expect(h.keys).toEqual(['a3 down', 'a3 up']);
+    });
+
+    it('keeps the order when the next key comes before the timer', () => {
+      const h = pasting();
+      h.down(X.a);
+      h.xdotool();
+      h.up(X.a);
+      const later = performance.now() + 150;
+      vi.spyOn(performance, 'now').mockReturnValue(later); // the main process was busy, so the timer is late
+      h.down(X.rightCtrl);
+      expect(h.keys).toEqual(['41 down', '41 up', 'a3 down']);
+    });
   });
 
   it('hears a Shift let go while the other is held, which libuiohook reports as a second press on macOS', () => {

@@ -1,6 +1,7 @@
 // JSON files in the user-data folder, written atomically (temp file, then rename).
 import fs from 'node:fs';
 import path from 'node:path';
+import { type HistoryEntry, isHistoryEntry } from '../core/history';
 
 /** File text without the UTF-8 BOM that Notepad and PowerShell write, which JSON.parse rejects. */
 function readText(file: string): string {
@@ -15,10 +16,19 @@ export function readJson(file: string): unknown {
   }
 }
 
-/**
- * Like readJson, for files the person may edit (settings, history). One that exists but cannot be parsed is
- * logged and copied to `<file>.bad` (never over an older copy), since the next save replaces it.
- */
+/** Copies a damaged file to `<file>.bad` (never over an older copy), since the next save replaces it. Says where. */
+function keepBad(file: string): string {
+  let bad = `${file}.bad`;
+  if (fs.existsSync(bad)) bad = `${file}.bad-${Date.now()}`;
+  try {
+    fs.copyFileSync(file, bad);
+    return bad;
+  } catch {
+    return '(could not copy it)';
+  }
+}
+
+/** Like readJson, for files the person may edit (settings, history): one that cannot be parsed is logged and kept as .bad. */
 export function loadJson(file: string, log: (level: 'warn', msg: string) => void): unknown {
   let text: string;
   try {
@@ -29,16 +39,19 @@ export function loadJson(file: string, log: (level: 'warn', msg: string) => void
   try {
     return JSON.parse(text);
   } catch (err) {
-    let bad = `${file}.bad`;
-    if (fs.existsSync(bad)) bad = `${file}.bad-${Date.now()}`;
-    try {
-      fs.copyFileSync(file, bad);
-    } catch {
-      bad = '(could not copy it)';
-    }
-    log('warn', `${file} is not valid JSON (${(err as Error).message}); using defaults, the file is kept as ${bad}`);
+    log('warn', `${file} is not valid JSON (${(err as Error).message}); using defaults, the file is kept as ${keepBad(file)}`);
     return undefined;
   }
+}
+
+/** The entries of history.json. Damaged ones are left out, and then the file is kept as .bad. */
+export function loadHistory(file: string, log: (level: 'warn', msg: string) => void): HistoryEntry[] {
+  const data = loadJson(file, log);
+  if (data === undefined) return [];
+  const all: unknown[] = Array.isArray(data) ? data : [data];
+  const entries = all.filter(isHistoryEntry);
+  if (entries.length < all.length) log('warn', `${file} has ${all.length - entries.length} damaged of ${all.length} entries, left out; the file is kept as ${keepBad(file)}`);
+  return entries;
 }
 
 export function writeJson(file: string, data: unknown): void {

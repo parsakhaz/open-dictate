@@ -113,7 +113,7 @@ export function foregroundProcessPath(): string {
 export const allowForegroundHandoff = (): boolean => process.platform === 'win32' && win().allowAnyForeground();
 export const looksLikeNoTextTarget = (target: number): boolean => !platformCapabilities().automaticPaste || nativeDesktop().looksLikeNoTextTarget(target);
 export const caretRect = () => platformCapabilities().targetTracking ? nativeDesktop().caretRect() : null;
-export const hasTextCaret = (target: number): boolean => platformCapabilities().targetTracking && nativeDesktop().hasTextCaret(target);
+export const hasTextCaret = (target: number): boolean | undefined => platformCapabilities().targetTracking && nativeDesktop().hasTextCaret(target);
 function inject<T>(send: () => T): T {
   // The Windows hook knows our events by their marker, and the Mac adapter names each one it posts.
   if (process.platform === 'win32' || process.platform === 'darwin') return send();
