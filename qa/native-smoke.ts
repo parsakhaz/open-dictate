@@ -112,6 +112,7 @@ async function run(): Promise<void> {
       await target.webContents.executeJavaScript('document.activeElement.blur()');
       await wait(200);
       const nowhere = await sink.deliver(text, 'paste', { enter: true });
+      await wait(500); // a slow runner takes the keys late, and the textarea is focused again below
       assert(!nowhere.confirmed && !nowhere.entered && await clipboard.readText() === text, `A paste with nothing focused lost the text: ${JSON.stringify(nowhere)}`);
       checks.push('a page with nothing focused keeps the text on the clipboard');
     }
