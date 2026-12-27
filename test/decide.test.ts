@@ -96,6 +96,25 @@ describe('matching one sentence onto the questions', () => {
     expect(matchAnswers('backoff three times', qs, none).fills).toEqual([{ q: 1, picked: ['Backoff ×3'] }]);
   });
 
+  it('tells options apart by their numbers when the rest of the label is the same', () => {
+    const ask = (...labels: string[]) => parseDecide({ title: 't', questions: [{ header: 'Q', question: 'Which?', options: opts(...labels) }] }).questions;
+    for (const [said, labels, picked] of [
+      ['Node 22', ['Node 20', 'Node 22'], 'Node 22'],
+      ['Keep them for 90 days', ['Keep 30 days', 'Keep 90 days'], 'Keep 90 days'],
+      ['Python 3.12, please', ['Python 3.11', 'Python 3.12'], 'Python 3.12'],
+      ['phase three', ['Phase 1', 'Phase 2', 'Phase 3'], 'Phase 3'],
+      ['the second one', ['Node 20', 'Node 22'], 'Node 22'],
+      ['22', ['Node 20', 'Node 22'], 'Node 22'],
+      ['3 days', ['Keep 1 day', 'Keep 3 days', 'Keep 7 days'], 'Keep 3 days'],
+      ['option 3', ['Keep 1 day', 'Keep 3 days', 'Keep 7 days'], 'Keep 7 days'],
+      ['the second one', ['Keep 1 day', 'Keep 3 days'], 'Keep 3 days'],
+      ['3.12', ['Python 3.10', 'Python 3.12', 'Python 3.13'], 'Python 3.12'],
+    ] as const) expect(matchAnswers(said, ask(...labels), [false]).fills, said).toEqual([{ q: 0, picked: [picked] }]);
+    // Neither, both, or a number no label has: nothing is guessed, and the agent gets the words.
+    for (const said of ['Node', 'Node 22 rather than 20', 'Go to node 22 from 20', 'Upgrade node 20 to 22', 'Node 2']) expect(matchAnswers(said, ask('Node 20', 'Node 22'), [false]), said).toEqual({ fills: [], other: { q: 0, text: said } });
+    expect(matchAnswers('3 days', ask('Keep 1 day', 'Keep 5 days', 'Keep 7 days'), [false]).fills).toEqual([]);
+  });
+
   it('maps yes and no onto options that start with them', () => {
     const yn = parseDecide({ title: 't', questions: [{ header: 'Run', question: 'Run it?', options: opts('Yes, now', 'No') }, { header: 'Tell', question: 'Tell them?', options: opts('Yes', 'No') }] }).questions;
     expect(matchAnswers('yeah, and no', yn, [false, false]).fills).toEqual([{ q: 0, picked: ['Yes, now'] }, { q: 1, picked: ['No'] }]);
@@ -213,6 +232,11 @@ describe('approval words', () => {
   it('approves only on words that do nothing but approve', () => {
     for (const t of ['Approve.', 'go ahead', 'Yes, looks good, thanks', 'OK', 'ship it please', 'LGTM']) expect(isApproval(t)).toBe(true);
     for (const t of ['Keep it to two retries and skip the email.', 'approve but skip the backfill', 'no', 'wait']) expect(isApproval(t)).toBe(false);
+  });
+
+  it('hears an approval said as people say it, and still hears the change after one', () => {
+    for (const t of ['Looks good to me.', 'Sounds good to me', 'Looks good. Ship it.', 'Yes, go ahead and ship it', "Let's do it", 'Approve the plan', "Yeah, that's fine", 'Perfect', 'Yes, please go ahead', 'Lets do it', 'That is fine']) expect(isApproval(t), t).toBe(true);
+    for (const t of ['Looks good to me, but skip the email', 'Go ahead and delete the backups too', 'Ship it to staging', 'Looks good and', 'Yes and', "That's fine for staging", 'Not perfect', "Don't ship it", 'Please', 'Please skip the email']) expect(isApproval(t), t).toBe(false);
   });
 
   it('takes a lone "um" or "so" for no yes, and still hears the yes after one', () => {

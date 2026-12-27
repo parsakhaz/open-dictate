@@ -148,6 +148,8 @@ interface Session {
   segmenter?: Segmenter;
   cleaner?: LiveCleanup;
   final?: (text: string) => void;
+  /** Why no more words will come (the mic did not open, or the recognizer is gone): said in place of "Pasted". */
+  failed?: string;
   /** Esc after release (transcribing or cleaning): stops the cleanup, and nothing is pasted. */
   abort: AbortController;
   /** This dictation answers an agent's card instead of pasting (the key went down over the card, or Reply). */
@@ -418,6 +420,12 @@ function onHotkey(a: HotkeyAction): void {
         syncEsc();
         return;
       }
+      if (rec.failed) {
+        showPill(pill);
+        rec.shown = true;
+        endEarly(rec, rec.failed);
+        return;
+      }
       // Until the mic delivers audio the meter is grey and flat, and the start cue waits for it.
       const route = surfaces?.route(rec.route);
       const finish = route?.finish ?? finishHint(a.mode, a.via, { hotkey: hotkeyLabel(a.key), toggle: bindingLabel(settings.toggle) });
@@ -501,18 +509,35 @@ async function keepWords(s: Session): Promise<void> {
   cancelled(s, 'recording', raw);
 }
 
-/** Esc: nothing is pasted or sent, but what was heard goes to history, to paste later. */
+/** Esc: nothing is pasted or sent, but what was heard is kept. */
 function cancelled(s: Session, when: string, raw: string): void {
+  keepOnly(s, raw, `cancelled with Esc while ${when}`, { kind: 'info', message: 'Cancelled · saved to History' });
+}
+
+/** What was heard goes to history, to paste later, and nowhere else. */
+function keepOnly(s: Session, raw: string, why: string, say: { kind: string; message: string }): void {
   const said = raw.trim();
-  log('info', `dictation ${s.id}: cancelled with Esc while ${when}${said ? ', kept in history' : ''}`);
+  log('info', `dictation ${s.id}: ${why}${said ? ', kept in history' : ''}`);
   if (said) {
     history.add({ id: newId(), at: new Date().toISOString(), raw: said, text: said });
     saveHistory.save();
-    pillSend('dictate:pill', { kind: 'info', message: 'Cancelled · saved to History' });
+    pillSend('dictate:pill', say);
     pushState();
     rebuildTrayMenu();
   }
   idleTray();
+}
+
+/** No more words will come for `s`: it ends now, with what was heard, instead of waiting for the key or the recognizer. */
+function endEarly(s: Session, why: string): void {
+  s.failed = why;
+  if (rec === s) {
+    // It may still be a tap or a shortcut (Right Ctrl+C): the 'mode' case in onHotkey ends it once it is a real press.
+    if (!s.shown) return;
+    machine.reset();
+    void stopRecording();
+  }
+  s.final?.(s.partial);
 }
 
 async function stopRecording(): Promise<void> {
@@ -523,7 +548,7 @@ async function stopRecording(): Promise<void> {
   finishing.set(s.id, s);
   cancellable.add(s);
   syncEsc();
-  sound('stop');
+  sound(s.failed ? 'error' : 'stop');
   setTray('processing');
   pillSend('dictate:pill', { kind: 'transcribing' });
   const final = new Promise<string>((resolve) => {
@@ -542,7 +567,7 @@ async function stopRecording(): Promise<void> {
     cancellable.delete(s);
     syncEsc();
     log('info', `dictation ${s.id}: nothing heard (${sttMs.toFixed(0)} ms)`);
-    pillSend('dictate:pill', { kind: 'info', message: 'Didn’t catch that' });
+    pillSend('dictate:pill', s.failed ? { kind: 'error', message: s.failed } : { kind: 'info', message: 'Didn’t catch that' });
     return idleTray();
   }
   pillSend('dictate:partial', raw);
@@ -565,6 +590,13 @@ async function stopRecording(): Promise<void> {
   // A route's words go to its feature, never into the app in front.
   const routed = !practice && !!s.route;
   const route = routed ? surfaces?.route(s.route) : undefined;
+  if (s.failed && (reply || routed)) {
+    // Half an answer can say the opposite of the whole one ("Approve, but skip the email"), so it is never sent.
+    cancellable.delete(s);
+    syncEsc();
+    route?.cancelled?.(s.id);
+    return keepOnly(s, raw, 'cut short, so not sent', { kind: 'error', message: `${s.failed} · saved to History` });
+  }
   let replied: { ok: boolean; message: string } | undefined;
   // A reply: cleaned and kept in history as usual, then previewed, then sent to the card instead of pasted. A route
   // previews or reviews the words itself.
@@ -604,7 +636,8 @@ async function stopRecording(): Promise<void> {
     rebuildTrayMenu();
     return idleTray();
   }
-  if (d?.pasted && d.confirmed === false) pillSend('dictate:pill', { kind: 'copied', message: 'Pasted · also on the clipboard' });
+  if (s.failed && (d?.pasted || d?.copied)) pillSend('dictate:pill', { kind: 'error', message: `${s.failed} · ${d.pasted ? 'the end may be missing' : `copied, press ${pasteKeys}`}` });
+  else if (d?.pasted && d.confirmed === false) pillSend('dictate:pill', { kind: 'copied', message: 'Pasted · also on the clipboard' });
   else if (d?.pasted) pillSend('dictate:pill', { kind: 'done', message: `${settings.output === 'both' ? 'Pasted and copied' : 'Pasted'}${d.entered ? ' · Enter' : ''}` });
   else if (d?.copied) pillSend('dictate:pill', { kind: 'copied', message: settings.output === 'clipboard' ? 'Copied' : `Copied · press ${pasteKeys}` });
   else pillSend('dictate:pill', { kind: 'error', message: `Couldn’t paste · it’s in History (${bindingLabel(settings.picker)})` });
@@ -614,6 +647,27 @@ async function stopRecording(): Promise<void> {
 }
 
 // ---------- recognizer ----------
+
+/** The recognizer is gone, and with it the audio it had not decoded: every dictation ends with the words it had sent. */
+function recognizerLost(): void {
+  const why = 'Speech recognition stopped';
+  // The older ones first, so they are pasted in the order they were said.
+  for (const s of finishing.values()) endEarly(s, why);
+  if (rec?.shown) endEarly(rec, why);
+  // Not yet more than a tap: only the mic closes, and the 'mode' case in onHotkey says that the model is loading.
+  else if (rec) router.cancel(rec.id);
+  sttReady = false;
+}
+
+/** A new model, folder or thread count, or a new pill: the recognizer starts again. */
+function restartStt(delay = 0): void {
+  recognizerLost();
+  const old = stt;
+  stt = undefined;
+  old?.kill();
+  if (delay) setTimeout(startStt, delay);
+  else startStt();
+}
 
 function startStt(): void {
   sttReady = false;
@@ -668,8 +722,8 @@ function startStt(): void {
     if (stt !== child) return;
     stt = undefined;
     sttLink.setWorker(undefined);
-    sttReady = false;
     if (quitting) return;
+    recognizerLost();
     log('error', `speech recognizer exited (${code}); restarting`);
     setTray('error');
     setTimeout(startStt, 1000);
@@ -742,9 +796,15 @@ function markLive(id: number): void {
 
 function captureError(id: number, message: string): void {
   log('error', `capture ${id}: ${message}`);
-  if (rec?.id === id && rec.shown) {
+  const s = rec?.id === id ? rec : finishing.get(id);
+  if (!s) return;
+  const off = process.platform === 'darwin' && ['denied', 'restricted'].includes(systemPreferences.getMediaAccessStatus('microphone'));
+  const why = off ? 'Mic is off · System Settings → Privacy & Security' : `Microphone error: ${message}`;
+  // It never opened: no words will come. A failed switch to another mic leaves the recording on the one it had.
+  if (!s.live) endEarly(s, why);
+  else if (s.shown && s === rec) {
     sound('error');
-    pillSend('dictate:pill', { kind: 'error', message: `Microphone error: ${message}` });
+    pillSend('dictate:pill', { kind: 'error', message: why });
   }
 }
 
@@ -1317,12 +1377,7 @@ function updateSettings(patch: Partial<Settings>): void {
   if (patch.agentAlertsPaused !== undefined || patch.agentAlertsResumeAt !== undefined) agents?.applyPause();
   if (patch.portableShortcut !== undefined || patch.portableShortcutEnabled !== undefined) applyPortableShortcut();
   if (['cleanup', 'llamaServer', 'modelsDir', 'vocabulary', 'batteryEmberonOnly', 'batteryUnloadMinutes'].some((k) => k in patch)) cleanup.update(settings);
-  if ((patch.modelsDir && patch.modelsDir !== before.modelsDir) || (patch.sttThreads && patch.sttThreads !== before.sttThreads)) {
-    const old = stt;
-    stt = undefined;
-    old?.kill();
-    startStt();
-  }
+  if ((patch.modelsDir && patch.modelsDir !== before.modelsDir) || (patch.sttThreads && patch.sttThreads !== before.sttThreads)) restartStt();
   pushState();
   rebuildTrayMenu();
   setTray(trayState);
@@ -1387,7 +1442,7 @@ function registerIpc(): void {
       lastActivityAt = Date.now();
       updater?.activity();
     }
-    if (kind === 'speech' || kind === 'essentials') { const old = stt; stt = undefined; old?.kill(); startStt(); }
+    if (kind === 'speech' || kind === 'essentials') restartStt();
     if (kind === 'speech') cleanup.sync();
     else {
       // D10: the measurement picks the chain, not the download (the Cleanup page's button included).
@@ -1559,11 +1614,11 @@ async function main(): Promise<void> {
   setup.onChange = () => {
     if (settingsWin && !settingsWin.isDestroyed()) settingsWin.webContents.send('dictate:setup-progress', setup.state);
   };
-  saveSettings = debouncedWriter(path.join(userData(), 'settings.json'), () => settings);
+  saveSettings = debouncedWriter(path.join(userData(), 'settings.json'), () => settings, log);
   if (!fs.existsSync(path.join(userData(), 'settings.json'))) writeJson(path.join(userData(), 'settings.json'), settings);
   const hist = loadJson(path.join(userData(), 'history.json'), log);
   history = new HistoryStore(Array.isArray(hist) ? hist : [], settings.historyLimit);
-  saveHistory = debouncedWriter(path.join(userData(), 'history.json'), () => history.toJSON());
+  saveHistory = debouncedWriter(path.join(userData(), 'history.json'), () => history.toJSON(), log);
   mics = new MicSelector(settings.micOrder);
   if (process.env.DICTATE_FAKE_MIC) {
     fakeWav = new Uint8Array(fs.readFileSync(process.env.DICTATE_FAKE_MIC));
@@ -1621,10 +1676,7 @@ async function main(): Promise<void> {
     if (!quitting) {
       sttLink.pillGone();
       pill = createPill();
-      const old = stt;
-      stt = undefined;
-      old?.kill();
-      setTimeout(startStt, 500);
+      restartStt(500);
     }
   });
   startStt();

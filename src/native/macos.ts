@@ -2,6 +2,10 @@
 // a target activates that application's last window. Accessibility supplies text-focus confirmation.
 import koffi from 'koffi';
 import type { DesktopAdapter } from './desktop';
+import { expectGenerated } from './generated-input';
+
+/** The keys Dictate posts, by macOS key code, and the code each one comes back through the hook as. */
+const POSTED: Record<number, number> = { 0: 0x41, 9: 0x56, 36: 0x0d, 55: 0x5b };
 
 export function createMacDesktop(): DesktopAdapter & { batterySaverOn(): boolean; listeningAllowed(): boolean; postingAllowed(): boolean; requestListening(): boolean } {
   // Load AppKit before looking up its Objective-C classes.
@@ -47,6 +51,7 @@ export function createMacDesktop(): DesktopAdapter & { batterySaverOn(): boolean
     try {
       setFlags(e, flags);
       if (text !== undefined) setUnicode(e, text.length, Buffer.from(text, 'utf16le'));
+      expectGenerated(POSTED[key], down);
       post(0, e); // kCGHIDEventTap
       return true;
     } finally { release(e); }

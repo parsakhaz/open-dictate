@@ -8,7 +8,7 @@ import { KeyHook } from '../src/main/keyhook';
 import { realPasteSink } from '../src/main/output';
 import type { FromHook } from '../src/native/keyhook-worker';
 import { createMacDesktop } from '../src/native/macos';
-import { foregroundWindow, isWindow, platformCapabilities, setForeground, typeText } from '../src/native/platform';
+import { foregroundWindow, isWindow, platformCapabilities, sendCtrlV, setForeground, typeText } from '../src/native/platform';
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 function assert(value: unknown, message: string): asserts value { if (!value) throw new Error(message); }
@@ -143,6 +143,12 @@ async function run(): Promise<void> {
     assert(events.some((event) => event.type === 'key' && event.vk === 0xa3 && !event.down), 'Native hook missed Right Ctrl up');
     assert(!events.some((event) => event.type === 'key' && event.vk === 0xa2), 'Physical Right Ctrl produced an unexpected left-side modifier');
     checks.push('native physical Right Ctrl down/up through real hook');
+    // Dictate's own keys go through the same hook, and must not come back as the person's.
+    const before = events.length;
+    assert(sendCtrlV() === 4 && typeText('a\n'), 'Native input rejected while the hook runs');
+    await wait(300);
+    assert(!events.slice(before).some((event) => event.type === 'key'), `Dictate heard its own keys: ${JSON.stringify(events.slice(before))}`);
+    checks.push('own paste and typing ignored by the hook');
     hook.stop(); hook = undefined;
     report.events = events;
     fs.writeFileSync(`${reportPath}.png`, (await target.webContents.capturePage()).toPNG());

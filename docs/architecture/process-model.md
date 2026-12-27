@@ -22,7 +22,7 @@ What runs where, why it is separate, and how the pieces talk. For the flow of on
 | Process | Why it is separate |
 | --- | --- |
 | **Main** ([src/main/main.ts](../../src/main/main.ts)) | Owns every piece of state. Pure rules live in `src/core/` and are injected, so main is mostly wiring. |
-| **STT utility process** ([src/engine/stt-worker.ts](../../src/engine/stt-worker.ts)) | Decoding is CPU-heavy; in its own process it never delays hotkeys or the UI. Forked with `utilityProcess.fork` from `out/engine/stt-worker.js`. If it exits, main restarts it after 1 s. |
+| **STT utility process** ([src/engine/stt-worker.ts](../../src/engine/stt-worker.ts)) | Decoding is CPU-heavy; in its own process it never delays hotkeys or the UI. Forked with `utilityProcess.fork` from `out/engine/stt-worker.js`. If it exits, main restarts it after 1 s; a dictation in progress closes its mic and ends with the words recognized so far. They are pasted and saved to History; an answer to a card is only saved, because half an answer can mean the opposite. |
 | **Pill renderer** ([src/renderer/pill.ts](../../src/renderer/pill.ts)) | Needs a browser for `getUserMedia`, the AudioWorklet and `enumerateDevices`. It is created once at start-up, with `backgroundThrottling: false` so capture keeps running while hidden. If it crashes, main recreates it and restarts the recognizer so both ends get fresh ports. |
 | **Settings renderer** ([src/renderer/settings.ts](../../src/renderer/settings.ts)) | An ordinary window, created on demand and destroyed on close. |
 | **Picker renderer** ([src/renderer/picker.ts](../../src/renderer/picker.ts)) | Created at start-up and kept hidden, so it opens instantly. |
