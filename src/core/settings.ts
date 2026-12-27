@@ -4,7 +4,7 @@ import { DEFAULT_HISTORY_LIMIT } from './history';
 import { DEFAULT_TIMING, VK } from './hotkeys';
 import { parseMicPrefs } from './mics';
 import { isStep } from './onboarding';
-import { binding, bool, num, oneOf, str } from './sections/fields';
+import { binding, bool, num, obj, oneOf, str } from './sections/fields';
 import { DEFAULT_DECIDE, parseDecideSettings } from './sections/decide';
 import { DEFAULT_INBOX, parseInbox } from './sections/inbox';
 import { DEFAULT_PEEK, parsePeek } from './sections/peek';
@@ -72,6 +72,8 @@ export function defaultSettings(vocabulary: VocabTerm[] = []): Settings {
     agentAlertsResumeAt: 0,
     agentChime: true,
     agentPaneAlerts: false,
+    agentWorkspaces: false,
+    workspacePause: { at: 0, paused: false },
     agentHistory: false,
     inbox: DEFAULT_INBOX,
     snooze: DEFAULT_SNOOZE,
@@ -177,6 +179,11 @@ export function parseSettings(data: unknown, defaults: Settings): Settings {
     agentChime: bool(d.agentChime, defaults.agentChime),
     // Before 0.1.2 there was no such setting and Dictate always followed Pane; those profiles start off too.
     agentPaneAlerts: bool(d.agentPaneAlerts, defaults.agentPaneAlerts),
+    agentWorkspaces: bool(d.agentWorkspaces, defaults.agentWorkspaces),
+    workspacePause: {
+      at: num(obj(d.workspacePause).at, 0, 0, Number.MAX_SAFE_INTEGER),
+      paused: bool(obj(d.workspacePause).paused, false),
+    },
     agentHistory: bool(d.agentHistory, defaults.agentHistory),
     // The surfaces' sections: each feature checks its own fields (src/core/sections/); a profile from before them gets the defaults.
     inbox: parseInbox(d.inbox, defaults.inbox),

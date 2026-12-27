@@ -189,9 +189,9 @@ export class PaneLink {
   }
 
   /** Brings Pane forward on exactly that tab. Only ever after the person's click. */
-  async open(paneId: string, panelId: string): Promise<boolean> {
+  async open(paneId: string, panelId: string, machine?: string): Promise<boolean> {
     try {
-      await this.run(['links', 'open', '--url', paneLink(paneId, panelId), '--yes']);
+      await this.run([...(machine ? ['workspace', machine] : []), 'links', 'open', '--url', paneLink(paneId, panelId), '--yes']);
       return true;
     } catch (err) {
       this.opts.log('warn', `pane: could not open the tab (${(err as Error).message})`);
@@ -203,9 +203,9 @@ export class PaneLink {
    * Types and submits the person's words in that tab. Only ever after their key press. `asFilePointer`: Pane writes
    * the words to a file and sends "Read and follow <path>". `state`: the agent took it, or queued it for after its turn.
    */
-  async send(panelId: string, text: string, opts: { asFilePointer?: boolean } = {}): Promise<{ delivered: boolean; blocked?: string; state?: 'taken' | 'queued' }> {
+  async send(panelId: string, text: string, opts: { asFilePointer?: boolean; machine?: string } = {}): Promise<{ delivered: boolean; blocked?: string; state?: 'taken' | 'queued' }> {
     try {
-      const args = ['agents', 'send', '--panel', panelId, '--text', text, ...(opts.asFilePointer ? ['--as-file-pointer'] : []), '--yes'];
+      const args = [...(opts.machine ? ['workspace', opts.machine] : []), 'agents', 'send', '--panel', panelId, '--text', text, ...(opts.asFilePointer ? ['--as-file-pointer'] : []), '--yes'];
       const r = await this.run<{ delivered?: boolean; delivery?: unknown; blocked?: string }>(args, 20_000);
       const state = r.delivery === 'queued' || (r.delivery as { state?: unknown } | undefined)?.state === 'queued' ? 'queued' : 'taken';
       return { delivered: r.delivered === true, ...(r.blocked ? { blocked: r.blocked } : {}), ...(r.delivered === true ? { state } : {}) };

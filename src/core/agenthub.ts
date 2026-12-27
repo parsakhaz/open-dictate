@@ -79,7 +79,7 @@ export interface HubDeps {
     lastMessage(panelId: string): Promise<string | null>;
     /** Pane is the app in front: a "finished" card would only repeat what the person sees. */
     inFront(): boolean;
-    send(panelId: string, text: string): Promise<{ delivered: boolean; blocked?: string }>;
+    send(panelId: string, text: string, machine?: string): Promise<{ delivered: boolean; blocked?: string }>;
   };
   history: { enabled(): boolean; store(): HistoryStore; record(rec: AccessRecord): void };
   vocab: { approved(): VocabTerm[]; pending(): PendingTerm[]; add(terms: PendingTerm[]): void };
@@ -436,7 +436,7 @@ export class AgentHub {
     this.cardOwners.get(card.id)?.accepted(card.id, { state: r }, { source: card.source, ...(card.target ? { local_pane: card.target } : {}) });
     this.queue.tick(this.deps.now());
     if (card.urgency !== 'info' && this.queue.view(this.deps.now()).top?.id === card.id) this.deps.chime();
-    if (BLOCKING_KINDS.has(card.kind)) this.deps.pulse?.();
+    if (BLOCKING_KINDS.has(card.kind) && !this.queue.elsewhere(card)) this.deps.pulse?.();
     this.deps.changed();
     return r;
   }
@@ -619,8 +619,8 @@ export class AgentHub {
   async choose(cardId: string, choice: string): Promise<{ ok: boolean; message: string }> {
     const card = this.queue.get(cardId);
     if (!card?.choices.includes(choice)) return { ok: false, message: 'That card is gone' };
-    if (this.waits.get(cardId)?.kind === 'ask' || (card.requestOwned && card.kind === 'notify')) {
-      this.settle(cardId, { answered: true, text: choice, raw: choice, choice });
+    if (card.kind === 'ask' || (card.requestOwned && card.kind === 'notify')) {
+      this.answered(card, { answered: true, text: choice, raw: choice, choice });
       return { ok: true, message: 'Answered' };
     }
     if (!card.target) return { ok: false, message: 'Nowhere to send it' };
@@ -634,13 +634,9 @@ export class AgentHub {
     const handler = this.kinds.get(card.kind);
     if (handler?.reply) return handler.reply(card, text, raw);
     // A notify with no tab to type into keeps the words for its agent: card_status, or the CLI request, returns them.
-    if (this.waits.get(cardId)?.kind === 'ask' || (card.kind === 'notify' && (card.requestOwned || !card.target))) {
+    if (card.kind === 'ask' || (card.kind === 'notify' && (card.requestOwned || !card.target))) {
       const choice = matchChoice(text, card.choices, card.title) ?? matchChoice(raw, card.choices, card.title);
-      const answer = { answered: true, text, raw, ...(choice ? { choice } : {}) };
-      if (!this.settle(cardId, answer) && this.queue.remove(cardId)) {
-        this.deps.changed();
-        this.ended(cardId, 'answered', answer, card);
-      }
+      this.answered(card, { answered: true, text, raw, ...(choice ? { choice } : {}) });
       return { ok: true, message: `Answered ${card.source.split(' · ').pop()}` };
     }
     if (!card.target) return { ok: false, message: 'Nowhere to send it' };
@@ -657,16 +653,21 @@ export class AgentHub {
   /** A reply typed into a card's Pane tab, as voice replies are; the card goes once it is delivered. */
   async replyToTab(card: Card, text: string): Promise<{ ok: boolean; message: string }> {
     const tab = card.source.split(' · ').pop();
-    const r = await this.deps.pane.send(card.target!.panelId, text);
+    const r = await this.deps.pane.send(card.target!.panelId, text, card.remote);
     if (!r.delivered) {
       this.deps.log('warn', `agents: reply to a Pane tab was not delivered (${r.blocked ?? 'no reason'})`);
       return { ok: false, message: "Couldn't send · opened the tab" };
     }
-    if (this.queue.remove(card.id)) {
-      this.deps.changed();
-      this.ended(card.id, 'answered', { text }, card);
-    }
+    this.answered(card, { text });
     return { ok: true, message: `Sent to ${tab}` };
+  }
+
+  /** Record an answer once, including a tab reply already sent from another computer. */
+  answered(card: Card, value: { text: string; answered?: true; raw?: string; choice?: string }): void {
+    if (!this.settle(card.id, value) && this.queue.remove(card.id)) {
+      this.deps.changed();
+      this.ended(card.id, 'answered', value, card);
+    }
   }
 
   setPaused(on: boolean, until?: number): void {
@@ -686,7 +687,7 @@ export class AgentHub {
     if (!a) return;
     if (a.type === 'clear-pane') {
       let changed = false;
-      for (const c of this.queue.view(0).all) if (c.target?.paneId === a.paneId && (c.origin === 'pane' || c.kind === 'pane-blocked') && this.queue.remove(c.id)) changed = true;
+      for (const c of this.queue.list()) if (!c.remote && c.target?.paneId === a.paneId && (c.origin === 'pane' || c.kind === 'pane-blocked') && this.queue.remove(c.id)) changed = true;
       if (changed) this.deps.changed();
       return;
     }

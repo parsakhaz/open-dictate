@@ -14,6 +14,7 @@ export interface CardDto {
   choices: string[];
   linkHost: string | null;
   canOpen: boolean;
+  openOn?: string;
   canReply: boolean;
   /** How many times it was snoozed: its Snooze button takes the next length. */
   snoozes?: number;
@@ -47,7 +48,7 @@ export interface PillExtra {
 }
 
 export type Action =
-  | { id: string; action: 'open' | 'dismiss' | 'link' | 'review' | 'arm-reply' }
+  | { id: string; action: 'open' | 'copy-link' | 'dismiss' | 'link' | 'review' | 'arm-reply' }
   | { id: string; action: 'choose'; value: string }
   | { id: string; action: 'consent'; value: 'once' | 'session' | 'deny' }
   /** One of a surface card's own buttons, handled by its kind in main. */

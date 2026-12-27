@@ -24,7 +24,8 @@ function buttons(c: CardDto, ctx: BodyContext): HTMLElement {
     row.append(button('Review', { id: c.id, action: 'review' }, '.primary'));
     return row;
   }
-  if (c.canOpen) row.append(button('Open', { id: c.id, action: 'open' }, '.primary'));
+  if (c.canOpen) row.append(button(c.openOn ? `Open on ${c.openOn}` : 'Open', { id: c.id, action: 'open' }, '.primary'));
+  if (c.canOpen && c.openOn) row.append(button('Copy link', { id: c.id, action: 'copy-link' }));
   if (!choicesAtRest(c)) for (const value of c.choices) row.append(choice(c, ctx, value));
   if (c.canReply) row.append(button(ctx.armed ? 'Hold your key to reply' : 'Hold to reply', { id: c.id, action: 'arm-reply' }, ctx.armed ? '.armed' : ''));
   if (c.linkHost) row.append(button(`Open link (${c.linkHost})`, { id: c.id, action: 'link' }, '.ghost'));
