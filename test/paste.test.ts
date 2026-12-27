@@ -1,9 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { HistoryStore } from '../src/core/history';
 import { type ClipboardPort, PasteSink } from '../src/main/paste';
 import { finishDictation, type OutputSink, withTrailingSpace } from '../src/main/pipeline';
 
-function setup(opts: { snapshotFails?: boolean; writeFails?: boolean; caret?: boolean; noTextField?: boolean; sent?: number } = {}) {
+function setup(opts: { snapshotFails?: boolean; writeFails?: boolean; caret?: boolean | (() => boolean | undefined); noTextField?: boolean; sent?: number } = {}) {
   let board = 'OLD';
   const calls: string[] = [];
   const writes: string[] = [];
@@ -41,10 +41,10 @@ function setup(opts: { snapshotFails?: boolean; writeFails?: boolean; caret?: bo
         return true;
       },
     },
-    target: { foreground: () => 42, noTextField: () => !!opts.noTextField, hasCaret: () => opts.caret ?? true },
+    target: { foreground: () => 42, noTextField: () => !!opts.noTextField, hasCaret: () => (typeof opts.caret === 'function' ? opts.caret() : opts.caret ?? true) },
     modifiersDown: () => false,
     log: () => undefined,
-    sleep: async () => undefined,
+    sleep: async (ms) => void (vi.isFakeTimers() && vi.advanceTimersByTime(ms)),
   });
   return { sink, calls, writes, board: () => board };
 }
@@ -77,6 +77,27 @@ describe('PasteSink', () => {
     expect(d).toMatchObject({ pasted: true, copied: true, confirmed: false });
     expect(t.calls).not.toContain('restore');
     expect(t.board()).toBe('hello');
+  });
+
+  it('pastes at once into an app that has not said what is focused (Chrome on a Mac), and restores once it names a text field', async () => {
+    const t = setup({ caret: () => (t.calls.includes('ctrl+v') ? true : undefined) });
+    expect(await t.sink.deliver('hello', 'paste', { enter: true })).toEqual({ pasted: true, copied: false, confirmed: true, entered: true });
+    expect(t.calls).toEqual(['snapshot', 'write', 'ctrl+v', 'restore', 'enter']);
+    expect(t.board()).toBe('OLD');
+  });
+
+  it('keeps the text on the clipboard when the app never says, or names something else', async () => {
+    vi.useFakeTimers();
+    try {
+      const silent = setup({ caret: () => undefined });
+      expect(await silent.sink.deliver('hello', 'paste', { enter: true })).toMatchObject({ pasted: true, copied: true, confirmed: false });
+      expect(silent.board()).toBe('hello');
+      const button = setup({ caret: () => (button.calls.includes('ctrl+v') ? false : undefined) });
+      expect(await button.sink.deliver('hello', 'paste', { enter: true })).toMatchObject({ pasted: true, copied: true, confirmed: false });
+      expect([...silent.calls, ...button.calls]).not.toContain('enter');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('copies, without pasting, when nothing in focus takes text', async () => {

@@ -6,6 +6,8 @@ import type { DeliverOptions, Delivery, OutputSink } from './pipeline';
 
 /** How long the target app gets to read the clipboard before the old contents go back. */
 export const RESTORE_MS = 350;
+/** How long an app that has not said what is focused gets to say it, once the paste is sent. */
+const CARET_MS = 1000;
 
 export interface ClipboardPort {
   /** Everything on the clipboard, read out in full; rejects if it cannot be read. */
@@ -34,9 +36,9 @@ export interface TargetPort {
   noTextField(hwnd: number): boolean;
   /**
    * True when the focused control shows a text caret (a text field that will take the paste), or the app is one
-   * whose fields never show a Win32 caret, so its absence proves nothing.
+   * whose fields never show a Win32 caret, so its absence proves nothing. undefined: the app has not said yet.
    */
-  hasCaret(hwnd: number): boolean;
+  hasCaret(hwnd: number): boolean | undefined;
 }
 
 export interface PasteDeps {
@@ -90,7 +92,7 @@ export class PasteSink implements OutputSink {
       const copied = await this.copy(text);
       return { pasted: false, copied, reason: 'no text field in focus' };
     }
-    const confirmed = this.deps.target.hasCaret(fg);
+    let confirmed = this.deps.target.hasCaret(fg);
     let saved: unknown;
     if (mode === 'paste') {
       try {
@@ -106,6 +108,11 @@ export class PasteSink implements OutputSink {
     if (sent !== 4) {
       // Blocked (an elevated window, the secure desktop): the text stays on the clipboard.
       return { pasted: false, copied: true, reason: `SendInput inserted ${sent} of 4 events` };
+    }
+    const until = performance.now() + CARET_MS;
+    while (confirmed === undefined && performance.now() < until) {
+      await this.sleep(25);
+      confirmed = this.deps.target.hasCaret(fg);
     }
     if (!confirmed) {
       // Ctrl+V went to a control that shows no caret, so it may have landed nowhere (a web page's body, a

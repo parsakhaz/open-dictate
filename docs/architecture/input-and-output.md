@@ -79,7 +79,7 @@ Gain is applied in the `Chunker` by [src/core/agc.ts](../../src/core/agc.ts), th
 
 - No text field in focus (desktop, taskbar, Dictate's own windows; always on Wayland): copied, not pasted.
 - The paste keystroke was blocked (an elevated window, the secure desktop).
-- The target cannot be confirmed to take text. Windows confirms by a caret, or trusts Chromium, Firefox and terminal windows, which never show a Win32 caret. macOS confirms by the focused element's Accessibility role (text field, text area, combo box, search field). X11 never confirms, so text always stays copied there.
+- The target cannot be confirmed to take text. Windows confirms by a caret, or trusts Chromium, Firefox and terminal windows, which never show a Win32 caret. macOS confirms by the focused element's Accessibility role (text field, text area, combo box, search field). Chromium apps (Chrome, Slack, VS Code) name no focused element until something has read the app's own role, so Dictate reads that first ([src/native/macos.ts](../../src/native/macos.ts)). The first paste into such an app goes out at once, and Dictate then waits up to 1 s for the answer. X11 never confirms, so text always stays copied there.
 
 If the clipboard cannot be read in full, or cannot be written, the text is typed as key events instead, leaving the clipboard alone (X11 types ASCII only). Before pasting, the sink waits up to 1 s for held modifiers to be released. "press enter" sends Enter only after a confirmed paste.
 

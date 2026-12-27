@@ -97,16 +97,25 @@ async function run(): Promise<void> {
     await wait(120);
     const sink = realPasteSink({ ownPid: -1, modifiersDown: () => false, log: (level, message) => console.log(level, message) });
     const text = 'Native cross-platform paste ✓ — سلام';
-    const delivery = await sink.deliver(text, 'paste');
+    const delivery = await sink.deliver(text, 'paste', { enter: true });
     await wait(250);
     const value = await target.webContents.executeJavaScript('document.querySelector("textarea").value');
-    assert(value === text, `Native paste did not land exactly: ${JSON.stringify({ delivery, value })}`);
+    // X11 cannot tell a text field, so there the text stays on the clipboard and Enter is not pressed.
+    assert(delivery.confirmed || process.platform === 'linux', `The textarea was not recognized as a text field: ${JSON.stringify(delivery)}`);
+    assert(value === (delivery.confirmed ? `${text}\n` : text), `Native paste did not land exactly: ${JSON.stringify({ delivery, value })}`);
     const kept = await clipboard.readText();
     assert(kept === (delivery.confirmed ? 'QA clipboard baseline' : text), 'Clipboard restore/retention mismatch');
     report.delivery = delivery;
     report.pasted = value;
     checks.push('Unicode clipboard paste into real textarea', delivery.confirmed ? 'clipboard snapshot restored' : 'unconfirmed caret retains copied result');
-    await target.webContents.executeJavaScript('document.querySelector("textarea").value=""');
+    if (process.platform === 'darwin') {
+      await target.webContents.executeJavaScript('document.activeElement.blur()');
+      await wait(200);
+      const nowhere = await sink.deliver(text, 'paste', { enter: true });
+      assert(!nowhere.confirmed && !nowhere.entered && await clipboard.readText() === text, `A paste with nothing focused lost the text: ${JSON.stringify(nowhere)}`);
+      checks.push('a page with nothing focused keeps the text on the clipboard');
+    }
+    await target.webContents.executeJavaScript('document.querySelector("textarea").value=""; document.querySelector("textarea").focus()');
     const literal = 'Literal "quoted"\nASCII fallback';
     assert(typeText(literal), 'Native typing rejected literal fallback');
     await wait(250);

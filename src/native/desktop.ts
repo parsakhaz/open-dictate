@@ -9,7 +9,8 @@ export interface DesktopAdapter {
   windowPid(target: number): number;
   looksLikeNoTextTarget(target: number): boolean;
   caretRect(): CaretRect | null;
-  hasTextCaret(target: number): boolean;
+  /** undefined: the app has not said what is focused, and may a moment later (macOS). */
+  hasTextCaret(target: number): boolean | undefined;
   /** Cmd+V on macOS, Ctrl+V elsewhere (Ctrl+Shift+V in known X11 terminals). */
   sendCtrlV(): number;
   sendEnter(): boolean;
