@@ -6,7 +6,7 @@
 
 import { type CardEnd, cardLabel } from '../../core/agenthub';
 import { ToolInputError } from '../../core/agenttools';
-import { type Card, HOVER_GRACE_MS, MAX_WAIT_MS, takesReply } from '../../core/cards';
+import { type Card, HOVER_GRACE_MS, takesReply } from '../../core/cards';
 import { answersOut, complete, type DecideData, isAnswered } from '../../core/decidecard';
 import { isApproval, isFiller } from '../../core/decidematch';
 import { BUSY_POLL_MS, isBusyState } from '../../core/flowguard';
@@ -236,8 +236,7 @@ class Inbox {
     if (!c) return false;
     const m = Math.round(Math.min(120, Math.max(1, minutes ?? snoozeLength(this.host.settings().snooze.minutes, c.snoozes ?? 0))));
     const until = now + m * 60_000;
-    if (!this.q.snooze(id, until, now)) return false;
-    if (!this.host.hub.requestOwned(id) && this.host.hub.waiting(id) && until > c.createdAt + MAX_WAIT_MS) this.host.hub.release(id, { answered: false, reason: 'snoozed', until: iso(until), card_id: id });
+    if (!this.host.hub.snooze(c, until)) return false;
     this.host.log('info', `card ${id} snoozed for ${m} min (${cardLabel(c)})`);
     if (toast) this.setToast({ id, kind: 'snoozed', minutes: m, until, at: now });
     this.render();

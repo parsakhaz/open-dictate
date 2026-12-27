@@ -75,7 +75,7 @@ open-dictate runs the whole thing on your computer: a streaming speech model wri
 
 ## Agent cards across computers
 
-Keep Pane and Dictate running on both computers. On each, turn on **Settings → Agents → Follow me across computers**. Run `runpane workspace list --json` and check that the other computer has `joined: true` and `mine: true`.
+Keep Pane and Dictate running on both computers. On each, turn on **Settings → Agents → Follow me across computers**. Run `runpane workspace list --json` on both and check that the other computer has `joined`, `online` and `mine` all set to `true`.
 
 MCP `ask` and `notify` cards and any Pane alerts you enabled follow your most recent keyboard or mouse input. After a minute without input anywhere, cards wait for you. **Pause cards** skips this computer. **Pause cards everywhere** in the tray holds cards across the linked computers.
 

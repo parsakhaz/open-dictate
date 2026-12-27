@@ -237,7 +237,7 @@ export class Agents {
     });
     this.workspaces = new WorkspaceCards({
       hub: this.hub, pane: this.pane, home: os.homedir(), settings: host.settings, update: host.update,
-      idle: () => host.idleSeconds(), render: () => this.render(), warn: () => host.log('warn', 'agents: workspace cards could not sync'),
+      idle: () => host.idleSeconds(), paneInFront: () => host.paneInFront(), render: () => this.render(), warn: () => host.log('warn', 'agents: workspace cards could not sync'),
     });
   }
 
@@ -262,7 +262,7 @@ export class Agents {
 
   applyWorkspaces(): void {
     if (this.host.settings().agentWorkspaces) this.workspaces.start();
-    else this.workspaces.stop();
+    else this.workspaces.disable();
     this.applyPause();
   }
 
@@ -404,7 +404,7 @@ export class Agents {
 
   async action(a: CardAction): Promise<{ ok: boolean; message: string } | undefined> {
     const card = this.hub.queue.get(a.id);
-    if (!card || this.hub.queue.elsewhere(card)) return undefined;
+    if (!card || this.hub.queue.elsewhere(card) || this.hub.sending.has(a.id)) return undefined;
     switch (a.action) {
       case 'copy-link':
         if (card.target && card.remote) await this.host.copy(paneLink(card.target.paneId, card.target.panelId));
@@ -448,6 +448,7 @@ export class Agents {
   /** The person's cleaned words for a card (D5). */
   async reply(cardId: string, text: string, raw: string): Promise<{ ok: boolean; message: string }> {
     const card = this.hub.queue.get(cardId);
+    if (card && (this.hub.queue.elsewhere(card) || this.hub.sending.has(cardId))) return { ok: false, message: 'Card unavailable' };
     const r = await this.hub.reply(cardId, text, raw);
     return card ? this.deliver(card, r, text) : r;
   }

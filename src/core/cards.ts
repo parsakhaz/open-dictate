@@ -413,7 +413,7 @@ export class CardQueue {
   }
 
   snoozed(): Snoozed[] {
-    return this.cards.filter((c) => c.snoozedUntil !== undefined).map((c) => ({ id: c.id, title: c.title, source: c.source, until: c.snoozedUntil!, since: c.snoozedAt! })).sort((a, b) => a.until - b.until);
+    return this.cards.filter((c) => c.snoozedUntil !== undefined && !this.elsewhere(c)).map((c) => ({ id: c.id, title: c.title, source: c.source, until: c.snoozedUntil!, since: c.snoozedAt! })).sort((a, b) => a.until - b.until);
   }
 
   /** Cards that came back into the inbox, waiting for a round. */

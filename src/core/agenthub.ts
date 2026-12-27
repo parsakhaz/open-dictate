@@ -4,7 +4,7 @@
 import { cleanMessage, cleanText } from './agenttext';
 import { CAPS, parseAsk, parseHistoryRequest, parseNotify, ToolInputError } from './agenttools';
 import type { ClientInfo, PaneIds } from './agentwire';
-import { type AddResult, BLOCKING_KINDS, type Card, type CardKind, CardQueue, type CardTarget, type SavedQueue } from './cards';
+import { type AddResult, BLOCKING_KINDS, type Card, type CardKind, CardQueue, type CardTarget, MAX_WAIT_MS, type SavedQueue } from './cards';
 import { answerWords, turnsRound } from './decidematch';
 import type { HistoryStore } from './history';
 import { type AccessOutcome, type AccessRecord, CONSENT_TIMEOUT_MS, consentSummary, GrantBook, HISTORY_NOTE, readHistory } from './historyaccess';
@@ -153,6 +153,7 @@ export const cardLabel = (card: Card) => `${card.kind} from ${card.source}`;
 
 export class AgentHub {
   readonly queue = new CardQueue();
+  readonly sending = new Set<string>();
   readonly grants = new GrantBook();
   private next = 1;
   /** Bumped when Pane alerts are turned off: an event still looking up its tab then adds nothing. */
@@ -601,6 +602,7 @@ export class AgentHub {
   // ---------- the person, on the pill ----------
 
   dismiss(cardId: string): void {
+    if (this.sending.has(cardId)) return;
     const w = this.waits.get(cardId);
     if (w) this.settle(cardId, w.ends.dismissed);
     else {
@@ -609,6 +611,14 @@ export class AgentHub {
       this.deps.changed();
       this.ended(cardId, 'dismissed', undefined, card);
     }
+  }
+
+  snooze(card: Card, until: number): boolean {
+    if (!this.queue.snooze(card.id, until, this.deps.now())) return false;
+    if (!this.requestOwned(card.id) && this.waiting(card.id) && until > card.createdAt + MAX_WAIT_MS) {
+      this.release(card.id, { answered: false, reason: 'snoozed', until: new Date(until).toISOString(), card_id: card.id });
+    }
+    return true;
   }
 
   consent(cardId: string, answer: ConsentAnswer): void {
@@ -653,7 +663,9 @@ export class AgentHub {
   /** A reply typed into a card's Pane tab, as voice replies are; the card goes once it is delivered. */
   async replyToTab(card: Card, text: string): Promise<{ ok: boolean; message: string }> {
     const tab = card.source.split(' · ').pop();
-    const r = await this.deps.pane.send(card.target!.panelId, text, card.remote);
+    if (this.sending.has(card.id)) return { ok: false, message: 'Already sending' };
+    this.sending.add(card.id);
+    const r = await this.deps.pane.send(card.target!.panelId, text, card.remote).finally(() => this.sending.delete(card.id));
     if (!r.delivered) {
       this.deps.log('warn', `agents: reply to a Pane tab was not delivered (${r.blocked ?? 'no reason'})`);
       return { ok: false, message: "Couldn't send · opened the tab" };
@@ -699,7 +711,7 @@ export class AgentHub {
       this.deps.changed();
     }
     if (a.type === 'clear') return;
-    if (a.type === 'finished' && this.deps.pane.inFront()) return;
+    if (a.type === 'finished' && !this.queue.route && this.deps.pane.inFront()) return;
     const epoch = this.paneEpoch;
     const tab = await this.deps.pane.tab(a.paneId, a.panelId).catch(() => null);
     const message = a.message ?? cleanMessage(await this.deps.pane.lastMessage(a.panelId).catch(() => null), CAPS.kept).text;

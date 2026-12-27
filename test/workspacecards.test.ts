@@ -15,19 +15,20 @@ const advance = (seconds = 6) => vi.advanceTimersByTimeAsync(seconds * 1000);
 
 function computer(name: string, idle: number | null, localTab = false) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dictate-workspace-'));
-  const state = { home, online: true, idle, localTab };
+  const state = { home, online: true, idle, localTab, front: false, delay: 0, send: Promise.resolve(true) };
   let settings = { ...defaultSettings(), agentWorkspaces: true, agentHistory: true, agentChime: true };
   let view: CardsView;
   const chime = vi.fn();
   const copy = vi.fn(async () => undefined);
   const update = (patch: Partial<Settings>) => {
     settings = { ...settings, ...patch };
-    app.applyPause();
+    if (patch.agentWorkspaces !== undefined) app.applyWorkspaces();
+    else app.applyPause();
   };
   const host = {
     userData: home, settings: () => settings, update, log: vi.fn(), trayChanged: vi.fn(),
     showCards: (v: CardsView) => { view = v; }, chime, copy, pulse: vi.fn(),
-    idleSeconds: () => state.idle, allowForeground: vi.fn(), paneInFront: () => false,
+    idleSeconds: () => state.idle, allowForeground: vi.fn(), paneInFront: () => state.front,
     registration: { executable: process.execPath },
     history: () => new HistoryStore([{ id: 'local', at: new Date().toISOString(), text: 'personal words', raw: 'personal words' }]),
   } as unknown as AgentsHost;
@@ -54,6 +55,7 @@ function computer(name: string, idle: number | null, localTab = false) {
     } as T;
     if (cmd === 'workspace' && op === 'read') {
       reads.push(peer);
+      if (state.delay) await new Promise((resolve) => setTimeout(resolve, state.delay));
       const other = machines.get(peer);
       if (!other?.online) throw new Error('Offline');
       const content = fs.readFileSync(path.join(other.home, file.slice(2)), 'utf8');
@@ -61,7 +63,7 @@ function computer(name: string, idle: number | null, localTab = false) {
       return { machine: peer, content } as T;
     }
     commands.push(args);
-    return { delivered: true } as T;
+    return { delivered: await state.send } as T;
   });
   return {
     machine, app, chime, copy, commands, reads, traffic, update, top: () => view.top, list: () => view.list,
@@ -201,4 +203,100 @@ it('withdraws a remote watcher card when its tab resumes and keeps history conse
   expect(b.list()).toEqual([]);
   expect(b.commands).toEqual([]);
   expect(b.traffic.join('')).not.toMatch(/personal|consent|read_history/);
+});
+
+it('retains a last-moment answer when the receiver polls twice before the owner reads the withdrawal', async () => {
+  const a = computer('A', 90, true);
+  const b = computer('B', 5);
+  a.app.applyWorkspaces();
+  await advance(0.1);
+  b.app.applyWorkspaces();
+  await advance(8);
+  const answer = a.app.hub.call(session, 'ask', { question: 'Where?', choices: ['Here'] }, new AbortController().signal);
+  await advance(4);
+  const id = b.top()!.id;
+  a.machine.idle = 0;
+  await advance(1.95);
+  a.machine.delay = 500;
+  await b.app.action({ id, action: 'choose', value: 'Here' });
+  await advance(6);
+  expect(a.app.hub.queue.list()).toEqual([]);
+  expect(await answer).toMatchObject({ answered: true, choice: 'Here' });
+});
+
+it('allows a retry after failure and waits for an in-flight send before moving a card', async () => {
+  const a = computer('A', 80, true);
+  const b = computer('B', 7);
+  await start();
+  await a.app.hub.call(session, 'notify', { title: 'Continue?', urgency: 'needs_you', choices: ['Yes'] }, new AbortController().signal);
+  await advance();
+  const action = { id: b.top()!.id, action: 'choose', value: 'Yes' } as const;
+  b.machine.send = Promise.resolve(false);
+  expect(await b.app.action(action)).toMatchObject({ ok: false });
+  expect(b.top()?.id).toBe(action.id);
+  let finish!: (ok: boolean) => void;
+  b.machine.send = new Promise((resolve) => { finish = resolve; });
+  const retry = b.app.action(action);
+  await b.app.action(action);
+  a.machine.idle = 0;
+  await advance(6);
+  expect(a.top()).toBeNull();
+  finish(true);
+  expect(await retry).toMatchObject({ ok: true });
+  await advance(6);
+  expect(b.commands).toHaveLength(2);
+  expect(a.app.hub.queue.list()).toEqual([]);
+});
+
+it('waits out the last offer on opt-out and expires the remote copy during a stalled read', async () => {
+  const a = computer('A', 80, true);
+  const b = computer('B', 0);
+  await start();
+  await a.notify();
+  await advance();
+  const id = b.top()!.id;
+  b.machine.delay = 15000;
+  a.update({ agentWorkspaces: false });
+  await advance(6);
+  expect(a.top()).toBeNull();
+  expect(b.top()?.id).toBe(id);
+  await advance(5);
+  expect(b.top()).toBeNull();
+  expect(a.top()?.title).toBe('Review this build');
+  await b.app.action({ id, action: 'open' });
+  expect(b.commands).toEqual([]);
+});
+
+it('honors the full snooze when switching away from a locked computer', async () => {
+  const a = computer('A', 20, true);
+  const b = computer('B', 0);
+  await start();
+  await a.notify();
+  await advance();
+  const card = b.app.hub.queue.get(b.top()!.id)!;
+  b.app.hub.snooze(card, Date.now() + 30_000);
+  b.app.render();
+  b.machine.idle = null;
+  await advance(24);
+  expect([a.top(), b.top()]).toEqual([null, null]);
+  expect(a.app.hub.queue.list()[0].snoozedUntil).toBe(Date.now() + 6000);
+  await advance(12);
+  expect(a.top()?.title).toBe('Review this build');
+  expect(b.top()).toBeNull();
+});
+
+it('suppresses finished alerts only when Pane is in front on the destination', async () => {
+  const a = computer('A', 90, true);
+  const b = computer('B', 0);
+  a.machine.front = true;
+  await start();
+  const finished = { type: 'finished', paneId: 'P', panelId: 'X', message: 'Build done' } as const;
+  await a.app.hub.paneEvent(finished);
+  await advance(4);
+  expect(b.top()?.kind).toBe('pane-ready');
+  await advance(8);
+  b.machine.front = true;
+  await a.app.hub.paneEvent(finished);
+  await advance(4);
+  expect(b.top()).toBeNull();
 });
