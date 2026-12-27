@@ -48,23 +48,33 @@ export function writeJson(file: string, data: unknown): void {
   fs.renameSync(tmp, file);
 }
 
-/** Coalesces bursts of saves (history edits, slider drags) into one write. */
-export function debouncedWriter(file: string, get: () => unknown, ms = 300): { save: () => void; flush: () => void; now: () => void } {
+/**
+ * Coalesces bursts of saves (history edits, slider drags) into one write. A delayed write has no caller to catch its
+ * error (a full disk), and Electron answers an uncaught one with a dialog, so it is logged; the next save tries again.
+ */
+export function debouncedWriter(file: string, get: () => unknown, log: (level: 'error', msg: string) => void, ms = 300): { save: () => void; flush: () => void; now: () => void } {
   let t: ReturnType<typeof setTimeout> | undefined;
-  const flush = () => {
+  const now = () => {
     clearTimeout(t);
     t = undefined;
     writeJson(file, get());
   };
+  const later = () => {
+    try {
+      now();
+    } catch (err) {
+      log('error', `could not save ${file}: ${(err as Error).message}`);
+    }
+  };
   return {
     save: () => {
       clearTimeout(t);
-      t = setTimeout(flush, ms);
+      t = setTimeout(later, ms);
     },
     flush: () => {
-      if (t) flush();
+      if (t) later();
     },
     /** Writes at once, cancelling any pending write; throws if the write fails. */
-    now: flush,
+    now,
   };
 }

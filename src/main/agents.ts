@@ -172,10 +172,10 @@ export class Agents {
   constructor(private host: AgentsHost) {
     const logFile = path.join(agentsDir(host.userData), 'access-log.json');
     this.accessLog = parseAccessLog(loadJson(logFile, host.log));
-    this.saveLog = debouncedWriter(logFile, () => this.accessLog);
+    this.saveLog = debouncedWriter(logFile, () => this.accessLog, host.log);
     const cardsFile = path.join(agentsDir(host.userData), 'cards.json');
     this.saved = readJson(cardsFile) as typeof this.saved;
-    this.saveCards = debouncedWriter(cardsFile, () => ({ hub: this.hub.saved(), requests: this.requests.save() }));
+    this.saveCards = debouncedWriter(cardsFile, () => ({ hub: this.hub.saved(), requests: this.requests.save() }), host.log);
     this.hub = new AgentHub({
       now: () => Date.now(),
       setTimer: (fn, ms) => setTimeout(fn, ms),

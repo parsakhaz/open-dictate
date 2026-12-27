@@ -1559,11 +1559,11 @@ async function main(): Promise<void> {
   setup.onChange = () => {
     if (settingsWin && !settingsWin.isDestroyed()) settingsWin.webContents.send('dictate:setup-progress', setup.state);
   };
-  saveSettings = debouncedWriter(path.join(userData(), 'settings.json'), () => settings);
+  saveSettings = debouncedWriter(path.join(userData(), 'settings.json'), () => settings, log);
   if (!fs.existsSync(path.join(userData(), 'settings.json'))) writeJson(path.join(userData(), 'settings.json'), settings);
   const hist = loadJson(path.join(userData(), 'history.json'), log);
   history = new HistoryStore(Array.isArray(hist) ? hist : [], settings.historyLimit);
-  saveHistory = debouncedWriter(path.join(userData(), 'history.json'), () => history.toJSON());
+  saveHistory = debouncedWriter(path.join(userData(), 'history.json'), () => history.toJSON(), log);
   mics = new MicSelector(settings.micOrder);
   if (process.env.DICTATE_FAKE_MIC) {
     fakeWav = new Uint8Array(fs.readFileSync(process.env.DICTATE_FAKE_MIC));
