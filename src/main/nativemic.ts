@@ -33,9 +33,8 @@ export class NativeMic implements CaptureBackend {
   private waiting: ((m: Opened | Error) => void) | null = null;
   private listing?: { result: Promise<Endpoints>; resolve: (list: Endpoints) => void };
   private stopped = false;
-  private current = 0;
+  private current?: { gen: number; ended?: () => void };
   private lastWarm = false;
-  private readonly ended = new Map<number, () => void>();
   /** A named mic failed to open natively in this start: the default must not stand in for it. */
   private namedFailed = false;
   warm?: WarmMic;
@@ -74,8 +73,8 @@ export class NativeMic implements CaptureBackend {
     this.listing?.resolve([]);
     this.port.close();
     void this.worker.terminate();
-    const ended = this.ended.get(this.current);
-    this.ended.clear();
+    const ended = this.current?.ended;
+    this.current = undefined;
     if (reason) ended?.();
   }
 
@@ -100,8 +99,9 @@ export class NativeMic implements CaptureBackend {
         this.deps.onFirst(m.sid, m.ms, this.lastWarm);
         return;
       case 'ended': {
-        const ended = this.ended.get(m.gen);
-        this.ended.delete(m.gen);
+        if (this.current?.gen !== m.gen) return;
+        const { ended } = this.current;
+        this.current = undefined;
         ended?.();
         return;
       }
@@ -116,7 +116,8 @@ export class NativeMic implements CaptureBackend {
 
   /** Closes a warm stream (WarmMic's decision). */
   closeWarm(): void {
-    this.send({ type: 'close', gen: this.current });
+    if (this.current) this.send({ type: 'close', gen: this.current.gen });
+    this.current = undefined;
   }
 
   // ---------- CaptureBackend ----------
@@ -146,22 +147,24 @@ export class NativeMic implements CaptureBackend {
       throw opened;
     }
     this.namedFailed = false;
-    this.current = opened.gen;
+    // Reopening the same endpoint reuses the worker generation, but transfers ownership to a new handle.
+    const handle = { gen: opened.gen };
+    this.current = handle;
     this.lastWarm = opened.warm;
     this.warm?.started();
     this.deps.onOpened(opened.label, opened.bluetooth, opened.warm, opened.openMs);
-    const gen = opened.gen;
     return {
       label: opened.label,
       stop: () => {
-        this.ended.delete(gen);
-        // Replaced by a newer stream (a device switch): the worker already closed it.
-        if (gen !== this.current) return;
+        if (this.current !== handle) return;
+        this.current.ended = undefined;
         // WarmMic keeps it open, or closes it through closeWarm().
         if (this.warm) this.warm.ended();
-        else this.send({ type: 'close', gen });
+        else this.closeWarm();
       },
-      onEnded: (cb) => this.ended.set(gen, cb),
+      onEnded: (cb) => {
+        if (this.current === handle) this.current.ended = cb;
+      },
     };
   }
 

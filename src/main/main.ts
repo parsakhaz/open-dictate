@@ -160,7 +160,7 @@ interface Session {
   route?: string;
 }
 
-let nextId = 1;
+let latestId = 0;
 /** The recording in progress, if any. */
 let rec: Session | null = null;
 /** Sessions past key release, waiting on their final. */
@@ -170,28 +170,39 @@ const cancellable = new Set<Session>();
 
 /** The hook swallows Esc while it cancels something: a recording, or a dictation still transcribing or cleaning. */
 function syncEsc(): void {
-  hook.send({ type: 'recording', on: !!rec || cancellable.size > 0 || replyPreviews.size > 0 });
+  hook.send({ type: 'recording', on: !!rec || cancellable.size > 0 || replyPreviews.length > 0 });
 }
 
-/** The 2 s look at a reply before it goes to an agent; Esc cancels it. */
-const replyPreviews = new Set<() => void>();
+/** Only the visible reply counts down. A recording that takes over the pill pauses the queue. */
+const replyPreviews: { to: string; text: string; resolve: (send: boolean) => void }[] = [];
+let previewTimer: ReturnType<typeof setTimeout> | undefined;
 
 function previewReply(to: string, text: string): Promise<boolean> {
   return new Promise((resolve) => {
-    const end = (send: boolean) => {
-      clearTimeout(timer);
-      replyPreviews.delete(cancel);
-      syncEsc();
-      resolve(send);
-    };
-    const timer = setTimeout(() => end(true), 2000);
-    const cancel = () => end(false);
-    replyPreviews.add(cancel);
+    replyPreviews.push({ to, text, resolve });
     syncEsc();
-    // A leading / ! # @ may read as a command to the agent.
-    pillSend('dictate:pill', { kind: 'reply-preview', message: text, to, warn: /^[/!#@]/.test(text) });
-    showPill(pill);
+    showPreview();
   });
+}
+
+function showPreview(): void {
+  if (previewTimer || rec || !replyPreviews.length || !sttLink.pillIsReady) return;
+  const { to, text } = replyPreviews[0];
+  pillSend('dictate:pill', { kind: 'reply-preview', message: text, to, warn: /^[/!#@]/.test(text) });
+  showPill(pill);
+  previewTimer = setTimeout(() => finishPreview(true), 2000);
+}
+
+function pausePreview(): void {
+  clearTimeout(previewTimer);
+  previewTimer = undefined;
+}
+
+function finishPreview(send: boolean): void {
+  pausePreview();
+  replyPreviews.shift()!.resolve(send);
+  syncEsc();
+  showPreview();
 }
 
 /** Where the top card reaches in the pill window (CSS pixels), and how tall its head is, from the renderer. */
@@ -351,6 +362,7 @@ function hotkeyLabel(i = 0): string {
 }
 
 function idleTray(): void {
+  showPreview();
   if (rec || finishing.size) return;
   agents?.setDictating(false);
   setTray(!sttReady ? (sttError ? 'error' : 'loading') : 'idle');
@@ -363,15 +375,19 @@ function wirePill(w: Electron.BrowserWindow): void {
   w.on('close', (event) => {
     if (quitting || pill !== w) return;
     event.preventDefault();
+    if (previewTimer) return finishPreview(false);
     agents?.dismissTop();
     w.hide();
   });
   w.webContents.on('did-start-loading', () => {
-    if (pill === w) sttLink.pillGone();
+    if (pill !== w) return;
+    pausePreview();
+    sttLink.pillGone();
   });
   w.webContents.on('render-process-gone', (_e, d) => {
     if (quitting || pill !== w) return;
     log('error', `pill renderer gone: ${d.reason}`);
+    pausePreview();
     sttLink.pillGone();
     wirePill(createPill());
     w.destroy();
@@ -380,6 +396,8 @@ function wirePill(w: Electron.BrowserWindow): void {
 }
 
 function pillSend(channel: string, ...args: unknown[]): void {
+  // A completion or toast must not cover the recipient while Escape can still cancel this reply.
+  if (previewTimer && channel === 'dictate:pill') return;
   if (!pill.isDestroyed()) pill.webContents.send(channel, ...args);
   if (channel === 'dictate:pill') pillShot(args[0] as { kind: string; mode?: string });
 }
@@ -496,12 +514,10 @@ function onHotkey(a: HotkeyAction): void {
 /** Key down (or host.recording): capture starts at once; the pill waits until it is a hold or a double-tap. */
 function startRecording(route = surfaces?.dictationRoute()): void {
   if (rec) return;
-  if (!sttReady) {
-    // Show why nothing happens, but only for a real press (mode), not a tap.
-    rec = { id: nextId++, mode: null, shown: false, releasedAt: 0, partial: '', live: false, abort: new AbortController(), route };
-    return;
-  }
-  rec = { id: nextId++, mode: null, shown: false, releasedAt: 0, partial: '', live: false, abort: new AbortController(), route };
+  pausePreview();
+  rec = { id: ++latestId, mode: null, shown: false, releasedAt: 0, partial: '', live: false, abort: new AbortController(), route };
+  // The mode event explains a missing model once this is a real press.
+  if (!sttReady) return;
   // The pointer over a card at key down (or Reply) sends this one dictation to it; a route's words never answer a card.
   const armed = agents?.armed;
   rec.reply = route ? undefined : (surfaces?.replyTarget() ?? agents?.replyTarget(pointerOverCard()) ?? undefined);
@@ -515,6 +531,7 @@ function startRecording(route = surfaces?.dictationRoute()): void {
   cleanup.touch();
   // Capture starts at key down so the first word is not lost; the pill waits until this is a hold or a double-tap.
   keyDownAt = performance.timeOrigin + performance.now();
+  pillSend('dictate:reset-partial');
   router.start(rec.id, micDevice()?.deviceId ?? null, gainFor(micDevice()));
   startLiveCleanup(rec);
   pillSend('dictate:enumerate');
@@ -528,7 +545,7 @@ async function stopCapture(s: Session): Promise<string> {
   try {
     const final = new Promise<string>((resolve) => {
       s.final = resolve;
-      timer = setTimeout(() => resolve(s.partial), 6000);
+      timer = setTimeout(() => endEarly(s, s.failed ?? 'Speech recognition timed out'), 6000);
     });
     router.stop(s.id);
     return await final;
@@ -560,7 +577,7 @@ function keepOnly(s: Session, raw: string, why: string, say: { kind: string; mes
   if (said) {
     history.add({ id: newId(), at: new Date().toISOString(), raw: said, text: said });
     saveHistory.save();
-    if (!rec?.shown) pillSend('dictate:pill', say);
+    if (s.id === latestId) pillSend('dictate:pill', say);
     pushState();
     rebuildTrayMenu();
   }
@@ -592,12 +609,13 @@ async function stopRecording(): Promise<void> {
   sound(s.failed ? 'error' : 'stop');
   setTray('processing');
   pillSend('dictate:pill', { kind: 'transcribing' });
+  showPreview();
   try {
     const raw = await stopCapture(s);
-    await deliverRecording(s, raw);
+    await deliverRecording(s, s.failed && !raw.trim() ? s.partial : raw);
   } catch (err) {
     log('error', `dictation ${s.id} failed: ${(err as Error).message}`);
-    if (!rec) pillSend('dictate:pill', { kind: 'error', message: 'Couldn’t finish dictation' });
+    if (s.id === latestId) pillSend('dictate:pill', { kind: 'error', message: 'Couldn’t finish dictation' });
   } finally {
     cancellable.delete(s);
     syncEsc();
@@ -610,10 +628,11 @@ async function deliverRecording(s: Session, raw: string): Promise<void> {
   if (s.abort.signal.aborted) return cancelled(s, 'transcribing', raw);
   if (!raw.trim()) {
     log('info', `dictation ${s.id}: nothing heard (${sttMs.toFixed(0)} ms)`);
-    pillSend('dictate:pill', s.failed ? { kind: 'error', message: s.failed } : { kind: 'info', message: 'Didn’t catch that' });
+    if (s.failed) surfaces?.route(s.route)?.cancelled?.(s.id);
+    if (s.id === latestId) pillSend('dictate:pill', s.failed ? { kind: 'error', message: s.failed } : { kind: 'info', message: 'Didn’t catch that' });
     return;
   }
-  pillSend('dictate:partial', raw);
+  if (s.id === latestId) pillSend('dictate:partial', raw);
   const live = s.cleaner;
   const clean = live
     ? async (heard: string) => {
@@ -654,8 +673,9 @@ async function deliverRecording(s: Session, raw: string): Promise<void> {
   };
   const deps = { chain: cleanup.deps(), sink: practice ? practiceSink : reply || routed ? replySink : sink, history, saveHistory: () => saveHistory.now(), log, clean, pressEnter: settings.pressEnter, signal: s.abort.signal };
   const result = await finishDictation(raw, cleanup.steps(), settings.output, s.releasedAt, deps, (phase) => {
-    if (phase === 'cleaning') pillSend('dictate:pill', { kind: 'cleaning' });
-    else {
+    if (phase === 'cleaning') {
+      if (s.id === latestId) pillSend('dictate:pill', { kind: 'cleaning' });
+    } else {
       // The text is going out: too late for Esc.
       cancellable.delete(s);
       syncEsc();
@@ -667,22 +687,21 @@ async function deliverRecording(s: Session, raw: string): Promise<void> {
     settingsWin?.webContents.send('dictate:practice-result', { raw: e.raw, text: e.text, ms: e.ms ?? null, cleaned: result.steps.some((x) => x.status === 'ok') });
   }
   log('info', `dictation ${s.id}: final after ${sttMs.toFixed(0)} ms`);
+  pushState();
+  rebuildTrayMenu();
   const d = result.delivery;
   if (reply || routed) {
-    pushState();
-    rebuildTrayMenu();
-    if (replyPreviews.size || rec?.shown) return;
+    if (replyPreviews.length || rec?.shown) return;
     if (replied) pillSend('dictate:pill', replied.ok ? { kind: 'done', message: replied.message } : { kind: 'copied', message: replied.message });
     else pillSend('dictate:pill', { kind: 'info', message: 'Cancelled · nothing sent' });
     return;
   }
+  if (s.id !== latestId) return;
   if (s.failed && (d?.pasted || d?.copied)) pillSend('dictate:pill', { kind: 'error', message: `${s.failed} · ${d.pasted ? 'the end may be missing' : `copied, press ${pasteKeys}`}` });
   else if (d?.pasted && d.confirmed === false) pillSend('dictate:pill', { kind: 'copied', message: 'Pasted · also on the clipboard' });
   else if (d?.pasted) pillSend('dictate:pill', { kind: 'done', message: `${settings.output === 'both' ? 'Pasted and copied' : 'Pasted'}${d.entered ? ' · Enter' : ''}` });
   else if (d?.copied) pillSend('dictate:pill', { kind: 'copied', message: settings.output === 'clipboard' ? 'Copied' : `Copied · press ${pasteKeys}` });
   else pillSend('dictate:pill', { kind: 'error', message: `Couldn’t paste · it’s in History (${bindingLabel(settings.picker)})` });
-  pushState();
-  rebuildTrayMenu();
 }
 
 // ---------- recognizer ----------
@@ -790,7 +809,7 @@ function launchStt(dir: string): void {
         s.cleaner.revised(s.segmenter.takeRevised());
         s.cleaner.committed(committed);
       }
-      pillSend('dictate:partial', m.text);
+      if (s.id === latestId) pillSend('dictate:partial', m.text);
     } else if (m.type === 'cancelled') {
       log('info', `stt cancelled ${m.id}: ${m.audioMs.toFixed(0)} ms audio discarded`);
     } else if (m.type === 'final') {
@@ -892,9 +911,12 @@ function micLost(id: number, label: string): void {
 
 function captureFailed(id: number, message: string): void {
   log('error', `capture ${id}: no mic could be reopened (${message}); finishing with what was heard`);
-  if (rec?.id !== id) return;
+  const s = rec?.id === id ? rec : finishing.get(id);
+  if (!s) return;
+  s.failed = 'Microphone lost';
+  if (s !== rec) return;
   machine.reset();
-  if (rec.shown) pillSend('dictate:notice', 'Microphone lost · kept what you said');
+  if (s.shown) pillSend('dictate:notice', 'Microphone lost · kept what you said');
   void stopRecording();
 }
 
@@ -1168,8 +1190,8 @@ function onHook(e: FromHook): void {
     return;
   }
   // Esc during a reply's preview: nothing is sent.
-  if (e.down && e.vk === VK.Escape && !rec && replyPreviews.size) {
-    [...replyPreviews].at(-1)!();
+  if (e.down && e.vk === VK.Escape && previewTimer) {
+    finishPreview(false);
     return;
   }
   // Esc with the pointer over an agent's card dismisses it (the app in front sees the Esc too).
@@ -1347,9 +1369,9 @@ async function startUpdater(): Promise<void> {
     // require, not import(): a dynamic ESM import of a package inside app.asar fails in the packaged app.
     const { autoUpdater } = require('electron-updater') as typeof import('electron-updater');
     autoUpdater.autoDownload = true;
-    autoUpdater.autoInstallOnAppQuit = true;
     autoUpdater.logger = null;
     engine = {
+      setInstallOnQuit: (on) => { autoUpdater.autoInstallOnAppQuit = on; },
       check: async () => {
         await autoUpdater.checkForUpdates();
       },
@@ -1616,15 +1638,16 @@ function registerIpc(): void {
     // Cards that arrived while the page was still loading.
     agents?.render();
     sttLink.pillReady();
+    showPreview();
   });
   ipcMain.on('dictate:pill-content', (event, visible: unknown) => {
     if (event.sender !== pill.webContents) return;
     if (visible === true) showPill(pill);
-    else if (visible === false) pill.hide();
+    else if (visible === false && !previewTimer) pill.hide();
   });
   ipcMain.on('dictate:renderer-error', (_e, page: string, message: string) => log('error', `renderer ${page}: ${String(message).slice(0, 2000)}`));
   ipcMain.on('dictate:pill-hidden', () => {
-    if (!rec?.shown && !cardsShown && !extraRects.length) pill.hide();
+    if (!rec?.shown && !previewTimer && !cardsShown && !extraRects.length) pill.hide();
   });
   ipcMain.on('dictate:extra-rects', (_e, rs: unknown) => {
     extraRects = Array.isArray(rs) ? rs.filter((r): r is Rect => !!r && [r.x, r.y, r.width, r.height].every(Number.isFinite)) : [];

@@ -38,6 +38,8 @@ function clock() {
 function fakeEngine() {
   const handlers: Record<string, (...a: never[]) => void> = {};
   const e = {
+    installOnQuit: true,
+    setInstallOnQuit(on: boolean) { e.installOnQuit = on; },
     checks: 0,
     installs: 0,
     next: null as null | (() => void),
@@ -87,6 +89,7 @@ describe('Updater', () => {
     await u.check();
     setEnabled(false);
     u.setEnabled(false);
+    expect(engine.installOnQuit).toBe(false);
     engine.emit('progress', 80);
     engine.emit('downloaded', '0.3.0');
     expect(u.state.status).toBe('disabled');
@@ -94,6 +97,23 @@ describe('Updater', () => {
     expect(u.state.status).toBe('disabled');
     await c.advance(11 * MIN);
     expect(engine.installs).toBe(0);
+  });
+
+  it('disarms installation on quit after download and during a manual check while disabled', async () => {
+    const { u, engine, setEnabled } = setup();
+    engine.next = () => engine.emit('downloaded', '0.3.0');
+    await u.check();
+    expect(engine.installOnQuit).toBe(true);
+    setEnabled(false);
+    u.setEnabled(false);
+    expect(engine.installOnQuit).toBe(false);
+    await u.check();
+    expect(u.state.status).toBe('ready');
+    expect(engine.installOnQuit).toBe(false);
+    setEnabled(true);
+    u.setEnabled(true);
+    expect(engine.installOnQuit).toBe(true);
+    expect(setup({ enabled: () => false }).engine.installOnQuit).toBe(false);
   });
 
   it('drops the old release lookup when updates are turned off and back on', async () => {

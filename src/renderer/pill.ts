@@ -274,7 +274,6 @@ dictate.on('dictate:silent-state', (s: boolean) => {
 // ---------- capture (the browser fallback path) ----------
 
 dictate.on('dictate:capture-start', (a: { id: number; deviceId: string | null; gain: GainSpec; fakeWav?: Uint8Array }) => {
-  partial = '';
   void capture.start(a.id, a.deviceId, a.gain, a.fakeWav);
 });
 dictate.on('dictate:capture-stop', (a: { id: number }) => void capture.stop(a.id));

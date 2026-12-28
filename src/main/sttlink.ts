@@ -15,6 +15,10 @@ export class SttLink<W> {
     this.link();
   }
 
+  get pillIsReady(): boolean {
+    return this.ready;
+  }
+
   pillReady(): void {
     if (this.ready) return;
     this.ready = true;

@@ -17,6 +17,7 @@ export interface UpdateState {
 
 /** The parts of electron-updater this uses. */
 export interface UpdateEngine {
+  setInstallOnQuit(on: boolean): void;
   check(): Promise<void>;
   /** Quits, installs silently and relaunches (to the tray). */
   install(): void;
@@ -61,6 +62,7 @@ export class Updater {
     this.state = { status: d.mode === 'off' ? 'off' : d.enabled() ? 'idle' : 'disabled', mode: d.mode };
     const e = d.engine;
     if (d.mode !== 'install' || !e) return;
+    e.setInstallOnQuit(d.enabled());
     // Only a scheduled check or an explicit Check now can start accepting events.
     const active = () => this.generation !== undefined && (this.state.status === 'checking' || this.state.status === 'downloading');
     e.on('available', (version) => active() && this.set({ status: 'downloading', version, percent: 0 }));
@@ -69,7 +71,7 @@ export class Updater {
     e.on('downloaded', (version) => {
       if (!active()) return;
       this.set({ status: 'ready', version });
-      this.d.log('info', `update ${version} downloaded; installs on quit or after 10 idle minutes`);
+      this.d.log('info', `update ${version} downloaded`);
       this.armInstall();
     });
     e.on('error', (message) => {
@@ -97,6 +99,7 @@ export class Updater {
   /** The setting changed. */
   setEnabled(on: boolean): void {
     if (this.d.mode === 'off') return;
+    this.d.engine?.setInstallOnQuit(on);
     if (!on) {
       this.generation = undefined;
       this.clearTimer(this.checkTimer);

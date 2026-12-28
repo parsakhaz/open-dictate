@@ -827,16 +827,21 @@ function cleanupPage(): Node[] {
 }
 
 let pendingVocab: { terms: VocabTerm[]; timer: ReturnType<typeof setTimeout> } | undefined;
+async function flushVocabulary(): Promise<void> {
+  const draft = pendingVocab;
+  if (!draft) return;
+  clearTimeout(draft.timer);
+  const vocabulary = draft.terms.filter((t) => t.term.trim());
+  await refresh(dictate.invoke<State>('dictate:set-settings', { vocabulary }), false);
+  if (pendingVocab === draft) pendingVocab = undefined;
+}
+
 function vocabulary(): Node[] {
   // A state update can redraw this page between blur and the debounced save.
   const terms: VocabTerm[] = pendingVocab?.terms ?? st.settings.vocabulary.map((t) => ({ term: t.term, aliases: [...(t.aliases ?? [])] }));
   const save = () => {
     clearTimeout(pendingVocab?.timer);
-    const timer = setTimeout(async () => {
-      await refresh(dictate.invoke<State>('dictate:set-settings', { vocabulary: terms.filter((t) => t.term.trim()) }), false);
-      if (pendingVocab?.timer === timer) pendingVocab = undefined;
-    }, 500);
-    pendingVocab = { terms, timer };
+    pendingVocab = { terms, timer: setTimeout(flushVocabulary, 500) };
   };
   const filter = h('input.textbox', { placeholder: 'Filter terms', oninput: () => draw() });
   const body = h('div.vocab');
@@ -897,7 +902,11 @@ function vocabulary(): Node[] {
 function suggestedTerms(): Node[] {
   const pending = st.settings.vocabularyPending;
   if (!pending.length) return [];
-  const decide = (term: string, approve: boolean) => refresh(dictate.invoke<State>('dictate:agents-vocab', { term, approve }));
+  const decide = async (term: string, approve: boolean) => {
+    // Approval adds to the saved list. Commit a pending full-list edit first.
+    if (approve) await flushVocabulary();
+    await refresh(dictate.invoke<State>('dictate:agents-vocab', { term, approve }));
+  };
   return [
     h('h2', {}, `Suggested by agents (${pending.length})`),
     ...pending.map((t) =>

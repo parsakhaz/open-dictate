@@ -14,7 +14,7 @@ vi.mock('../src/native/wasapi', () => ({
 }));
 
 const workers: EventEmitter[] = [];
-const ports: EventEmitter[] = [];
+const ports: (typeof micPort)[] = [];
 vi.mock('node:worker_threads', () => ({
   get workerData() { return { port: micPort }; }, parentPort: { postMessage() {} },
   Worker: class extends EventEmitter {
@@ -22,7 +22,7 @@ vi.mock('node:worker_threads', () => ({
     terminate() {}
   },
   MessageChannel: class {
-    port1 = Object.assign(new EventEmitter(), { postMessage() {}, close() {} });
+    port1 = Object.assign(new EventEmitter(), { postMessage: vi.fn(), close() {} });
     constructor() { ports.push(this.port1); }
   },
 }));
@@ -64,6 +64,24 @@ it('keeps the original stream warm when the replacement endpoint is missing', as
   open(null);
   expect(micPort.postMessage.mock.calls.at(-1)?.[0]).toMatchObject({ type: 'opened', label: 'desk', warm: true });
   expect(close).not.toHaveBeenCalled();
+});
+
+it('gives the latest handle sole ownership of a reopened default mic', async () => {
+  const mic = microphone();
+  workers[0].emit('message', { type: 'ready' });
+  const open = () => {
+    const result = mic.open(null);
+    ports[0].emit('message', { type: 'opened', gen: 7, label: 'Desk', warm: true });
+    return result;
+  };
+  const fallback = await open();
+  const selected = await open();
+  const ended = vi.fn();
+  selected.onEnded(ended);
+  fallback.stop();
+  expect(ports[0].postMessage).not.toHaveBeenCalledWith({ type: 'close', gen: 7 });
+  ports[0].emit('message', { type: 'ended', gen: 7 });
+  expect(ended).toHaveBeenCalledOnce();
 });
 
 it('reports a device ending once and rejects an open if the running worker stalls', async () => {

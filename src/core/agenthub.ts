@@ -373,17 +373,17 @@ export class AgentHub {
 
   /** The session is already waiting on a card of this kind. */
   waitingOn(session: string, kind: CardKind): boolean {
-    if ((kind === 'ask' || kind === 'consent') && this.calling.has(`${session}:${kind}`)) return true;
+    if (this.calling.has(`${session}:${kind}`)) return true;
     return [...this.waits.values()].some((w) => w.session === session && w.kind === kind);
   }
 
   // ---------- tools ----------
 
   async call(session: HubSession, tool: string, args: unknown, signal: AbortSignal): Promise<unknown> {
-    const kind = tool === 'read_history' ? 'consent' : tool === 'ask' ? 'ask' : undefined;
+    const kind = tool === 'read_history' ? 'consent' : tool === 'ask' || tool === 'approve' || tool === 'decide' ? tool : undefined;
     const key = `${session.id}:${kind ?? tool}`;
     if (kind && this.waitingOn(session.id, kind)) {
-      if (kind === 'ask') return { answered: false, reason: 'busy' };
+      if (kind !== 'consent') return { answered: false, reason: 'busy' };
       return this.readHistory(session, args, signal, true);
     }
     // Reserve before looking up the tab. MCP questions also keep their arguments for a restart.

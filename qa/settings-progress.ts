@@ -5,6 +5,7 @@ import path from 'node:path';
 import { app, BrowserWindow, ipcMain } from 'electron';
 import { bindingLabel } from '../src/core/hotkeys';
 import { defaultSettings } from '../src/core/settings';
+import { approveTerm } from '../src/core/vocabproposals';
 
 app.disableHardwareAcceleration();
 app.setPath('userData', process.env.DICTATE_SETTINGS_QA_PROFILE!);
@@ -40,6 +41,12 @@ void app.whenReady().then(async () => {
     const reply = state();
     if (patch.historyLimit === 50) await new Promise<void>((resolve) => { releaseOlder = resolve; });
     return reply;
+  });
+  ipcMain.handle('dictate:agents-vocab', (_event, { term, approve }) => {
+    assert.equal(approve, true);
+    const result = approveTerm(settings.vocabulary, settings.vocabularyPending, term);
+    settings = { ...settings, vocabulary: result.vocabulary, vocabularyPending: result.pending };
+    return state();
   });
   ipcMain.handle('dictate:finish-onboarding', (_event, on: boolean) => { onboardingChoice = on; settings.onboarded = true; return state(); });
   ipcMain.on('dictate:renderer-error', (_event, page, message) => { console.error(`renderer error ${page}: ${message}`); report.error = `${page}: ${message}`; });
@@ -165,7 +172,7 @@ void app.whenReady().then(async () => {
 
     await navigate('Vocabulary');
     await js(`document.querySelector('.toolbar input').focus()`);
-    settings = { ...settings, vocabulary: [{ term: 'Harbor' }] };
+    settings = { ...settings, vocabulary: [{ term: 'Harbor' }], vocabularyPending: [{ term: 'Seaview', aliases: [], reason: '', source: 'QA', at: new Date().toISOString() }] };
     win.webContents.send('dictate:state', state());
     await pause(60);
     await check(`document.activeElement === document.querySelector('.toolbar input')`, 'A vocabulary update interrupted typing');
@@ -183,9 +190,13 @@ void app.whenReady().then(async () => {
     await pause(40);
     await js('document.activeElement.blur()');
     await pause(40);
-    await js("edit(1, 'harbor')");
+    await js(`edit(1, 'harbor');
+      document.activeElement.blur();
+      [...document.querySelectorAll('button')].find(b => b.textContent === 'Approve').click()`);
     for (let n = 0; n < 100 && !settings.vocabulary[0]?.aliases?.length; n++) await pause(20);
-    assert.deepEqual(settings.vocabulary, [{ term: 'Harbour', aliases: ['harbor'] }]);
+    await pause(550);
+    assert.deepEqual(settings.vocabulary, [{ term: 'Harbour', aliases: ['harbor'] }, { term: 'Seaview' }]);
+    await check(`[...document.querySelectorAll('.vocabrow input')].some(input => input.value === 'Seaview')`, 'Approval was lost during an edit');
 
     await js(`window.released = [];
       navigator.mediaDevices.getUserMedia = async () => ({ getTracks: () => [{ stop: () => released.push('track') }] });
