@@ -45,7 +45,13 @@ export function prepare(): Promise<void> {
       node.connect(mute).connect(ctx.destination);
       node.port.onmessage = (e: MessageEvent<ChunkerOut>) => controller.onWorklet(e.data);
       await ctx.suspend();
-    })();
+    })().catch((err) => {
+      void ctx?.close().catch(() => undefined);
+      ctx = null;
+      node = null;
+      ready = null;
+      throw err;
+    });
   }
   return ready;
 }

@@ -39,7 +39,7 @@ vi.mock('electron', async () => {
   const app = loose(Object.assign(new Emitter(), { getPath: () => process.env.DICTATE_DATA_DIR, getAppPath: () => process.cwd(), getVersion: () => '0.0.0', isPackaged: false, dock: undefined, requestSingleInstanceLock: () => true, whenReady: async () => undefined }));
   return {
     app,
-    ipcMain: Object.assign(t.ipc, { handle: () => undefined }),
+    ipcMain: Object.assign(t.ipc, { handle: t.ipc.on.bind(t.ipc) }),
     globalShortcut: loose({}),
     Menu: { buildFromTemplate: () => ({}) },
     MessageChannelMain: class {
@@ -93,7 +93,7 @@ vi.mock('../src/main/output', () => ({
     },
   }),
 }));
-vi.mock('../src/main/agents', () => ({ Agents: class { hub = { queue: { get: () => undefined } }; armed = null; applyPause() {} async start() {} render() {} setDictating() {} replyTarget() { return t.card; } async reply(_id: string, text: string) { t.answers.push(text); return { ok: true, message: 'Sent' }; } state() { return null; } waiting() { return 0; } } }));
+vi.mock('../src/main/agents', () => ({ Agents: class { hub = { queue: { get: () => undefined } }; armed = null; applyPause() {} applyWorkspaces() {} async start() {} render() {} setDictating() {} replyTarget() { return t.card; } async reply(_id: string, text: string) { t.answers.push(text); return { ok: true, message: 'Sent' }; } state() { return null; } waiting() { return 0; } } }));
 vi.mock('../src/main/surfaces', () => ({ Surfaces: class { start() {} dictationRoute() { return undefined; } replyTarget() { return null; } route() { return undefined; } keyDown() {} bindings() { return {}; } state() { return {}; } } }));
 vi.mock('../src/main/sheet', () => ({ Sheet: class {} }));
 vi.mock('../src/main/features', () => ({ FEATURES: [] }));
@@ -178,6 +178,56 @@ it('closes the mic and keeps the words when the recognizer dies mid-dictation', 
   release();
   press();
   expect(recording()).toBe(id + 1);
+});
+
+it('ends a hold whose release was lost during sleep without pasting on wake', async () => {
+  const { powerMonitor } = await import('electron');
+  press();
+  const id = recording();
+  await vi.waitFor(() => expect(pill().at(-1)?.kind).toBe('listening'));
+  powerMonitor.emit('resume');
+  expect(told('dictate:capture-stop')).toEqual([id]);
+  recognizer.emit('message', { type: 'final', id, text: 'Before sleep', audioMs: 500, flushMs: 1 });
+  await vi.waitFor(() => expect(history()[0]).toBe('Before sleep'));
+  expect(t.pasted).toEqual([]);
+  press();
+  expect(recording()).toBe(id + 1);
+});
+
+it('ignores a late ready message from a replaced recognizer', () => {
+  t.ipc.emit('dictate:set-settings', {}, { sttThreads: 3 });
+  recognizer.emit('message', { type: 'ready', loadMs: 50 });
+  press();
+  expect(told('dictate:capture-start')).toEqual([]);
+  release();
+  recognizer = ready();
+});
+
+it('does not show a recording that never started when loading finishes mid-press', async () => {
+  t.ipc.emit('dictate:set-settings', {}, { sttThreads: 5 });
+  press();
+  recognizer = ready();
+  await vi.waitFor(() => expect(pill().at(-1)?.kind).toBe('error'));
+  release();
+  expect(told('dictate:capture-stop')).toEqual([]);
+  press();
+  expect(told('dictate:capture-start')).toHaveLength(1);
+});
+
+it('keeps the replacement recognizer if settings already restarted it after a crash', () => {
+  vi.useFakeTimers();
+  try {
+    recognizer.emit('exit', 9);
+    t.ipc.emit('dictate:set-settings', {}, { sttThreads: 2 });
+    recognizer = ready();
+    vi.advanceTimersByTime(1500);
+    press();
+    expect(told('dictate:capture-start')).toHaveLength(1);
+    release();
+    vi.advanceTimersByTime(200);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it('never sends an answer that the recognizer cut short: "Approve, but…" is no approval', async () => {

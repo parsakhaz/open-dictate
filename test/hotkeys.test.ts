@@ -69,6 +69,17 @@ describe('app and desktop portal toggle', () => {
 });
 
 describe('hold: push-to-talk', () => {
+  it('finishes on the original key release even if the binding changed during the hold', () => {
+    const { m, actions, down, up, advance } = machine();
+    down(VK.RCtrl, 0);
+    advance(300);
+    m.configure({ ...DEFAULTS, hotkeys: [{ keys: [VK.RAlt] }] });
+    up(VK.RCtrl, 500);
+    down(VK.RAlt, 600);
+    up(VK.RAlt, 1000);
+    expect(actions).toEqual([start, ptt, stop, start, ptt, stop]);
+  });
+
   it('starts capture at key down, becomes push-to-talk at 250 ms, stops on release', () => {
     const { actions, down, up, advance } = machine();
     down(VK.RCtrl, 0);
@@ -121,6 +132,17 @@ describe('tap', () => {
 });
 
 describe('double-tap: toggle', () => {
+  it('allows the modifier to be released between taps of a combo', () => {
+    const { actions, down, up } = machine({ ...DEFAULTS, hotkeys: [{ keys: ['ctrl', VK.Space] }] });
+    for (const t of [0, 200]) {
+      down(VK.LCtrl, t);
+      down(VK.Space, t + 20);
+      up(VK.Space, t + 80);
+      up(VK.LCtrl, t + 100);
+    }
+    expect(actions).toEqual([start, toggle]);
+  });
+
   it('two taps latch toggle; one more tap stops it', () => {
     const { actions, down, up, advance } = machine();
     down(VK.RCtrl, 0);

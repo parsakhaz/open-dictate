@@ -1,6 +1,6 @@
 // Wires the paste rules (paste.ts) to the real clipboard, SendInput and the foreground window.
 import { ClipboardItem, clipboard } from 'electron';
-import { caretRect, foregroundWindow, hasTextCaret, looksLikeNoTextTarget, sendCtrlV, sendEnter, typeText, windowClass, windowPid, writeClipboardText } from '../native/platform';
+import { caretRect, clipboardVersion, foregroundWindow, hasTextCaret, looksLikeNoTextTarget, sendCtrlV, sendEnter, typeText, windowClass, windowPid, writeClipboardText } from '../native/platform';
 import { type ClipboardPort, PasteSink } from './paste';
 
 /** Clipboard calls that take longer than this are treated as failed: another app has it locked. */
@@ -14,6 +14,7 @@ function within<T>(p: Promise<T>, ms = CLIPBOARD_MS): Promise<T> {
 type Snapshot = Record<string, unknown>[];
 
 const electronClipboard: ClipboardPort = {
+  version: clipboardVersion,
   /**
    * Every entry and format on the clipboard, read out in full so it survives our own write. If any advertised
    * format cannot be read, the snapshot fails as a whole: a partial copy would lose that data on restore, so the

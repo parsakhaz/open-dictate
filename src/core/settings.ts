@@ -12,7 +12,7 @@ import { DEFAULT_POINT, parsePoint } from './sections/point';
 import { DEFAULT_SNOOZE, parseSnooze } from './sections/snooze';
 import { DEFAULT_VOICE, parseVoice } from './sections/voice';
 import { type Binding, type CleanupChain, type HardwareResult, type OutputMode, PILL_POSITIONS, type Settings, type VocabTerm } from './types';
-import { normalizeVocabulary } from './vocabulary';
+import { isTerm, normalizeVocabulary } from './vocabulary';
 import { parsePending } from './vocabproposals';
 
 /** Relative defaults for non-app callers; main resolves these under Electron's userData directory. */
@@ -130,7 +130,7 @@ function hardwareResult(x: unknown): HardwareResult | null {
 export function parseSettings(data: unknown, defaults: Settings): Settings {
   if (typeof data !== 'object' || data === null) return defaults;
   const d = data as Record<string, unknown>;
-  const vocab = Array.isArray(d.vocabulary) ? d.vocabulary.filter((t) => typeof t?.term === 'string') : null;
+  const vocab = Array.isArray(d.vocabulary) ? d.vocabulary.filter(isTerm) : null;
   const micOrder = Array.isArray(d.micOrder) ? parseMicPrefs(d.micOrder) : defaults.micOrder;
   return {
     version: 2,
@@ -171,7 +171,7 @@ export function parseSettings(data: unknown, defaults: Settings): Settings {
     licencesSeen: bool(d.licencesSeen, defaults.licencesSeen),
     hardware: hardwareResult(d.hardware),
     autoUpdate: bool(d.autoUpdate, defaults.autoUpdate),
-    vocabulary: vocab ? normalizeVocabulary(vocab as VocabTerm[]) : defaults.vocabulary,
+    vocabulary: vocab ? normalizeVocabulary(vocab) : defaults.vocabulary,
     vocabularyPending: Array.isArray(d.vocabularyPending) ? parsePending(d.vocabularyPending) : defaults.vocabularyPending,
     agentsEnabled: bool(d.agentsEnabled, defaults.agentsEnabled),
     agentAlertsPaused: bool(d.agentAlertsPaused, defaults.agentAlertsPaused),

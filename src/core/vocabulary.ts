@@ -36,7 +36,7 @@ export function normalizeVocabulary(terms: VocabTerm[]): VocabTerm[] {
   });
 }
 
-function isTerm(x: unknown): x is VocabTerm {
+export function isTerm(x: unknown): x is VocabTerm {
   if (typeof x !== 'object' || x === null) return false;
   const t = x as Record<string, unknown>;
   if (typeof t.term !== 'string') return false;

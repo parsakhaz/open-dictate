@@ -66,6 +66,17 @@ function runner(opts: { fail?: string; delay?: number } = {}) {
 const sent = (raw: string, start: number) => ({ raw, start, end: start + raw.length });
 
 describe('LiveCleanup', () => {
+  it('aborts the last cleanup request when Esc is pressed after release', async () => {
+    let aborted = false;
+    const l = new LiveCleanup(async (raw, _context, signal) => {
+      signal.addEventListener('abort', () => { aborted = true; });
+      l.cancel();
+      return { text: raw, steps: [], turns: [] };
+    });
+    await expect(l.finish('Last sentence.')).rejects.toThrow(/cancelled/);
+    expect(aborted).toBe(true);
+  });
+
   it('cleans sentences in order while the person speaks, with the earlier ones as context, and only the rest at release', async () => {
     const { run, calls } = runner();
     const l = new LiveCleanup(run);

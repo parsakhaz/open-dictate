@@ -129,20 +129,23 @@ export class CaptureController {
 
   private async doStart(id: number, deviceId: string | null, gain: GainSpec): Promise<void> {
     const t0 = this.now();
-    await this.backend.prepare();
     if (this.session) await this.doCancel(this.session.id);
     const s: Session = { id, stream: null, silence: new SilenceWatch(), silent: false, ending: false, gainDb: null };
-    this.session = s;
-    this.backend.stt({ type: 'begin', id });
-    this.backend.worklet({ type: 'session', sid: id, gain });
     try {
+      await this.backend.prepare();
+      this.session = s;
+      this.backend.stt({ type: 'begin', id });
+      this.backend.worklet({ type: 'session', sid: id, gain });
       this.attach(s, await this.openWithFallback(deviceId));
       await this.backend.resume();
       this.events.started(id, s.stream!.label, Math.round(this.now() - t0));
     } catch (err) {
-      this.session = null;
-      this.backend.worklet({ type: 'reset' });
-      this.backend.stt({ type: 'cancel', id });
+      if (this.session === s) {
+        this.session = null;
+        this.close(s);
+        this.backend.worklet({ type: 'reset' });
+        this.backend.stt({ type: 'cancel', id });
+      }
       this.events.error(id, (err as Error).message);
     }
   }

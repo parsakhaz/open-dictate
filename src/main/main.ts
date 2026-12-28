@@ -412,12 +412,14 @@ function onHotkey(a: HotkeyAction): void {
       if (!rec) return;
       const first = rec.mode === null;
       rec.mode = a.mode;
-      if (!sttReady) {
-        pillSend('dictate:pill', { kind: 'error', message: sttError ? `Speech model failed: ${sttError}` : 'Still loading the speech model…' });
+      if (!router.pathOf(rec.id)) {
+        const message = sttReady ? 'Speech model ready. Try again.' : sttError ? `Speech model failed: ${sttError}` : 'Still loading the speech model…';
+        pillSend('dictate:pill', { kind: 'error', message });
         showPill(pill);
         rec = null;
         machine.reset();
         syncEsc();
+        idleTray();
         return;
       }
       if (rec.failed) {
@@ -447,10 +449,10 @@ function onHotkey(a: HotkeyAction): void {
       if (!s) return;
       stopLiveCleanup(s, true);
       surfaces?.route(s.route)?.cancelled?.(s.id);
-      if (a.reason === 'escape' && s.shown) {
+      if ((a.reason === 'escape' || a.reason === 'interrupted') && s.shown) {
         sound('cancel');
         pillSend('dictate:pill', { kind: 'info', message: 'Cancelled' });
-        return void keepWords(s);
+        return void keepWords(s, a.reason);
       }
       router.cancel(s.id);
       if (s.shown) pillSend('dictate:pill', { kind: 'hidden' });
@@ -495,8 +497,8 @@ function startRecording(route = surfaces?.dictationRoute()): void {
   syncEsc();
 }
 
-/** Esc while recording: the capture ends as usual, so the recognizer finishes the words, and they go to history only. */
-async function keepWords(s: Session): Promise<void> {
+/** Finish an interrupted recording into history only. */
+async function keepWords(s: Session, reason: 'escape' | 'interrupted'): Promise<void> {
   finishing.set(s.id, s);
   const final = new Promise<string>((resolve) => {
     s.final = resolve;
@@ -506,7 +508,8 @@ async function keepWords(s: Session): Promise<void> {
   const raw = await final;
   finishing.delete(s.id);
   applyPendingMicSwitch();
-  cancelled(s, 'recording', raw);
+  if (reason === 'interrupted') keepOnly(s, raw, 'recording interrupted', { kind: 'info', message: 'Interrupted · saved to History' });
+  else cancelled(s, 'recording', raw);
 }
 
 /** Esc: nothing is pasted or sent, but what was heard is kept. */
@@ -543,7 +546,10 @@ function endEarly(s: Session, why: string): void {
 async function stopRecording(): Promise<void> {
   const s = rec;
   rec = null;
-  if (!s || !sttReady) return syncEsc();
+  if (!s || !router.pathOf(s.id)) {
+    syncEsc();
+    return idleTray();
+  }
   s.releasedAt = performance.now();
   finishing.set(s.id, s);
   cancellable.add(s);
@@ -655,7 +661,10 @@ function recognizerLost(): void {
   for (const s of finishing.values()) endEarly(s, why);
   if (rec?.shown) endEarly(rec, why);
   // Not yet more than a tap: only the mic closes, and the 'mode' case in onHotkey says that the model is loading.
-  else if (rec) router.cancel(rec.id);
+  else if (rec) {
+    stopLiveCleanup(rec, true);
+    router.cancel(rec.id);
+  }
   sttReady = false;
 }
 
@@ -670,6 +679,8 @@ function restartStt(delay = 0): void {
 }
 
 function startStt(): void {
+  // A settings change can already have started a replacement before a delayed retry runs.
+  if (stt || quitting) return;
   sttReady = false;
   sttError = '';
   const models = resolveModelsDir(settings.modelsDir, fs.existsSync);
@@ -684,6 +695,7 @@ function startStt(): void {
   stt = child;
   child.stderr?.on('data', (d) => log('warn', `stt: ${String(d).trim()}`));
   child.on('message', (m: SttToMain) => {
+    if (stt !== child) return;
     if (m.type === 'ready') {
       sttReady = true;
       log('info', `speech model loaded in ${(m.loadMs / 1000).toFixed(2)} s (${settings.sttThreads} threads)`);
@@ -1647,8 +1659,12 @@ async function main(): Promise<void> {
   powerMonitor.on('lock-screen', () => warm?.interrupt('lock'));
   powerMonitor.on('suspend', () => warm?.interrupt('sleep'));
   // Keys pressed while the session was locked never send their key-up to us.
-  powerMonitor.on('unlock-screen', () => machine.clearKeys());
-  powerMonitor.on('resume', () => machine.clearKeys());
+  const clearKeys = () => {
+    hook.send({ type: 'clear' }, false);
+    machine.clearKeys();
+  };
+  powerMonitor.on('unlock-screen', clearKeys);
+  powerMonitor.on('resume', clearKeys);
 
   sink = realPasteSink({ modifiersDown: () => machine.modifiersDown(), ownPid: process.pid, log });
   if (process.env.DICTATE_QA_SINK === 'none') {

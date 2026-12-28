@@ -9,6 +9,7 @@ import type { Binding } from '../core/types';
 import { DICTATE_EXTRA, WM_APP_MASK, WM_QUIT } from './constants';
 
 export type ToHook =
+  | { type: 'clear' }
   /** `mask`: keys that get the menu mask key injected while they are down (see menuMaskKeys). */
   | { type: 'config'; swallow: Binding[]; mask: number[]; maskCombos?: Binding[] }
   /** Picker open: swallow every key except modifiers and Alt/Win combos, and report clicks. */
@@ -56,7 +57,7 @@ const WM_RBUTTONDOWN = 0x204;
 let swallowCombos: Binding[] = [];
 let maskKeys = new Set<number>();
 let maskCombos: Binding[] = [];
-const altGr = new AltGrFilter();
+let altGr = new AltGrFilter();
 let tid = 0;
 let capture = false;
 let recording = false;
@@ -131,6 +132,12 @@ const mouseProc = koffi.register(
 );
 
 function apply(m: ToHook): void {
+  if (m.type === 'clear') {
+    down.clear();
+    swallowedDown.clear();
+    altGr = new AltGrFilter();
+    return;
+  }
   if (m.type === 'config') {
     swallowCombos = m.swallow;
     maskKeys = new Set(m.mask);

@@ -276,6 +276,8 @@ export function killWithUs(pid: number): boolean {
 // ---------- clipboard text that stays on this PC ----------
 
 const OpenClipboard = user32.func('__stdcall', 'OpenClipboard', 'bool', ['intptr']);
+const GetClipboardSequenceNumber = user32.func('__stdcall', 'GetClipboardSequenceNumber', 'uint32', []);
+export const clipboardVersion = (): number => GetClipboardSequenceNumber();
 const CloseClipboard = user32.func('__stdcall', 'CloseClipboard', 'bool', []);
 const EmptyClipboard = user32.func('__stdcall', 'EmptyClipboard', 'bool', []);
 const SetClipboardData = user32.func('__stdcall', 'SetClipboardData', 'intptr', ['uint32', 'intptr']);

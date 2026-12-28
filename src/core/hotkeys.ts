@@ -23,7 +23,7 @@ export type HotkeyAction =
   | { type: 'mode'; mode: RecordMode; key?: number; via?: 'combo'; route?: RouteKey }
   | { type: 'stop' }
   /** `tap`: a lone tap, nothing to type; the pill was never shown. */
-  | { type: 'cancel'; reason: 'tap' | 'shortcut' | 'escape' }
+  | { type: 'cancel'; reason: 'tap' | 'shortcut' | 'escape' | 'interrupted' }
   | { type: 'picker' }
   /** A one-shot shortcut went down. */
   | { type: 'shortcut'; name: ShortcutName };
@@ -181,6 +181,8 @@ export class HotkeyMachine {
   private quietUntil = 0;
   /** The dictation key (index in `hotkeys`) of this recording; -1 when the toggle combo started it. */
   private active = -1;
+  /** Keep matching the original press through key-up, even if settings change. */
+  private hotkey: Binding | null = null;
   /** A dedicated key's tap started hands-free: its presses before this time are the double-tap's second tap. */
   private tapToggleUntil = 0;
   /** The route key of this recording; null for a dictation key or the toggle combo. */
@@ -212,6 +214,7 @@ export class HotkeyMachine {
   toggle(): void {
     if (this.state !== 'idle') { this.end({ type: 'stop' }); return; }
     this.active = -1;
+    this.hotkey = null;
     this.route = null;
     this.tapToggleUntil = 0;
     this.state = 'toggle';
@@ -226,6 +229,7 @@ export class HotkeyMachine {
   /** Forget held keys, for when key-ups may have been missed (the session was locked, the hook restarted). */
   clearKeys(): void {
     this.downKeys.clear();
+    if (this.state !== 'idle' && this.state !== 'toggle') this.end({ type: 'cancel', reason: 'interrupted' });
   }
 
   /** Whether the picker combo is down right now; the hook swallows its last key so the target app never sees it. */
@@ -250,12 +254,7 @@ export class HotkeyMachine {
           return;
         }
         if (bindingMatches(toggle, this.downKeys)) {
-          this.active = -1;
-          this.route = null;
-          this.tapToggleUntil = 0;
-          this.emit({ type: 'start' });
-          this.state = 'toggle';
-          this.emit({ type: 'mode', mode: 'toggle', via: 'combo' });
+          this.toggle();
           return;
         }
         const shortcut = (Object.keys(this.bindings.shortcuts ?? {}) as ShortcutName[]).find((n) => bindingMatches(this.bindings.shortcuts?.[n] ?? null, this.downKeys));
@@ -266,6 +265,7 @@ export class HotkeyMachine {
         const route = (Object.keys(this.bindings.routes ?? {}) as RouteKey[]).find((r) => bindingMatches(this.bindings.routes?.[r] ?? null, this.downKeys));
         if (route) {
           this.active = -1;
+          this.hotkey = this.bindings.routes?.[route] ?? null;
           this.route = route;
           this.tapToggleUntil = 0;
           this.state = 'press1';
@@ -277,6 +277,7 @@ export class HotkeyMachine {
         const key = this.bindings.hotkeys.findIndex((b) => bindingMatches(b, this.downKeys));
         if (key >= 0 && t >= this.quietUntil) {
           this.active = key;
+          this.hotkey = this.bindings.hotkeys[key];
           this.route = null;
           this.tapToggleUntil = 0;
           this.state = 'press1';
@@ -294,6 +295,8 @@ export class HotkeyMachine {
           this.armHold();
           return;
         }
+        // A combo's second tap can start with just one of its keys.
+        if (inBinding(hotkey, code)) return;
         this.end({ type: 'cancel', reason: 'tap' });
         this.down2(code, t);
         return;
@@ -381,12 +384,6 @@ export class HotkeyMachine {
         this.emit(this.route ? { type: 'mode', mode: 'push-to-talk', route: this.route } : { type: 'mode', mode: 'push-to-talk', key: this.active });
       }
     }, this.timing.tapMs);
-  }
-
-  /** The dictation or route key of the recording in progress (or the last one). */
-  private get hotkey(): Binding | null {
-    if (this.route) return this.bindings.routes?.[this.route] ?? null;
-    return this.bindings.hotkeys[this.active] ?? null;
   }
 
   private clearTimer(): void {

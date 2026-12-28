@@ -34,6 +34,12 @@ describe('automatic gain settings', () => {
 });
 
 describe('parseSettings', () => {
+  it('loads the rest of the profile when a vocabulary entry has malformed aliases', () => {
+    const s = parseSettings({ sounds: false, vocabulary: [{ term: 'Mic', aliases: [null] }, { term: 'App', aliases: 42 }, { term: 'Sherpa' }] }, d);
+    expect(s.sounds).toBe(false);
+    expect(s.vocabulary).toEqual([{ term: 'Sherpa' }]);
+  });
+
   it('round-trips the defaults', () => {
     expect(parseSettings(JSON.parse(JSON.stringify(d)), d)).toEqual(d);
   });

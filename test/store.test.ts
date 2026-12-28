@@ -88,6 +88,7 @@ describe('debouncedWriter', () => {
     const w = debouncedWriter(f, () => ({ sounds: false }), (l, m) => logs.push(`${l} ${m}`), 1);
     w.save();
     await expect.poll(() => logs).toEqual([expect.stringMatching(/^error could not save .*settings\.json/)]);
+    expect(fs.readdirSync(dir)).toEqual(['settings.json']);
     w.save();
     expect(() => w.flush()).not.toThrow(); // on quit, which still has servers to stop
     expect(() => w.now()).toThrow(); // the caller that saves words before pasting them must know
