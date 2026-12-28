@@ -173,6 +173,20 @@ void app.whenReady().then(async () => {
     await pause(80);
     await check(`document.querySelector('.vocabrow input')?.value === 'Harbor'`, 'Vocabulary did not refresh on blur');
 
+    await js(`window.edit = (index, value) => {
+      const input = document.querySelectorAll('.vocabrow input')[index];
+      input.focus();
+      input.value = value;
+      input.dispatchEvent(new Event('input'));
+    }; edit(0, 'Harbour')`);
+    win.webContents.send('dictate:state', state());
+    await pause(40);
+    await js('document.activeElement.blur()');
+    await pause(40);
+    await js("edit(1, 'harbor')");
+    for (let n = 0; n < 100 && !settings.vocabulary[0]?.aliases?.length; n++) await pause(20);
+    assert.deepEqual(settings.vocabulary, [{ term: 'Harbour', aliases: ['harbor'] }]);
+
     await js(`window.released = [];
       navigator.mediaDevices.getUserMedia = async () => ({ getTracks: () => [{ stop: () => released.push('track') }] });
       window.AudioContext = class {

@@ -826,12 +826,17 @@ function cleanupPage(): Node[] {
   ].filter(Boolean) as Node[];
 }
 
-let vocabTimer: ReturnType<typeof setTimeout> | undefined;
+let pendingVocab: { terms: VocabTerm[]; timer: ReturnType<typeof setTimeout> } | undefined;
 function vocabulary(): Node[] {
-  const terms: VocabTerm[] = st.settings.vocabulary.map((t) => ({ term: t.term, aliases: [...(t.aliases ?? [])] }));
+  // A state update can redraw this page between blur and the debounced save.
+  const terms: VocabTerm[] = pendingVocab?.terms ?? st.settings.vocabulary.map((t) => ({ term: t.term, aliases: [...(t.aliases ?? [])] }));
   const save = () => {
-    clearTimeout(vocabTimer);
-    vocabTimer = setTimeout(() => void refresh(dictate.invoke<State>('dictate:set-settings', { vocabulary: terms.filter((t) => t.term.trim()) }), false), 500);
+    clearTimeout(pendingVocab?.timer);
+    const timer = setTimeout(async () => {
+      await refresh(dictate.invoke<State>('dictate:set-settings', { vocabulary: terms.filter((t) => t.term.trim()) }), false);
+      if (pendingVocab?.timer === timer) pendingVocab = undefined;
+    }, 500);
+    pendingVocab = { terms, timer };
   };
   const filter = h('input.textbox', { placeholder: 'Filter terms', oninput: () => draw() });
   const body = h('div.vocab');
