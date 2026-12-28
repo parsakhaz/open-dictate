@@ -167,7 +167,7 @@ export class AgentHub {
   private owners = new Map<string, RequestOwner>();
   private cardOwners = new Map<string, RequestOwner>();
   /** MCP questions being raised, by `<session>:<tool>` (a session asks one of each kind at a time). */
-  private calling = new Map<string, NonNullable<Waiter['call']>>();
+  private calling = new Map<string, Waiter['call']>();
 
   constructor(private deps: HubDeps) {}
 
@@ -373,20 +373,27 @@ export class AgentHub {
 
   /** The session is already waiting on a card of this kind. */
   waitingOn(session: string, kind: CardKind): boolean {
+    if (this.calling.has(`${session}:${kind}`)) return true;
     return [...this.waits.values()].some((w) => w.session === session && w.kind === kind);
   }
 
   // ---------- tools ----------
 
   async call(session: HubSession, tool: string, args: unknown, signal: AbortSignal): Promise<unknown> {
-    // An MCP question is kept with its wait, so its card can come back after a restart (CLI requests keep their own).
-    const key = `${session.id}:${tool}`;
+    const kind = tool === 'read_history' ? 'consent' : tool === 'ask' || tool === 'approve' || tool === 'decide' ? tool : undefined;
+    const key = `${session.id}:${kind ?? tool}`;
+    if (kind && this.waitingOn(session.id, kind)) {
+      if (kind !== 'consent') return { answered: false, reason: 'busy' };
+      return this.readHistory(session, args, signal, true);
+    }
+    // Reserve before looking up the tab. MCP questions also keep their arguments for a restart.
     const keep = BLOCKING_KINDS.has(tool as CardKind) && (!session.requestOwned || !!session.restoredFrom);
     if (keep) this.calling.set(key, { tool, args, session: { client: session.client, pane: session.pane, cwd: session.cwd, ...(session.origin ? { origin: session.origin } : {}) } });
+    else if (kind) this.calling.set(key, undefined);
     try {
       return await this.dispatch(session, tool, args, signal);
     } finally {
-      if (keep) this.calling.delete(key);
+      if (keep || kind) this.calling.delete(key);
     }
   }
 
@@ -485,7 +492,6 @@ export class AgentHub {
 
   private async ask(session: HubSession, args: unknown, signal: AbortSignal): Promise<AskResult & { card_id?: string; truncated?: boolean }> {
     const a = parseAsk(args);
-    if (this.waitingOn(session.id, 'ask')) return { answered: false, reason: 'busy' };
     const src = await this.source(session);
     if (signal.aborted) return { answered: false, reason: 'cancelled' };
     const id = this.id();
@@ -535,7 +541,7 @@ export class AgentHub {
     });
   }
 
-  private async readHistory(session: HubSession, args: unknown, signal: AbortSignal) {
+  private async readHistory(session: HubSession, args: unknown, signal: AbortSignal, busy = false) {
     const a = parseHistoryRequest(args);
     const src = await this.source(session);
     const record = (outcome: AccessOutcome, count: number) =>
@@ -546,7 +552,8 @@ export class AgentHub {
     }
     let outcome: AccessOutcome;
     if (this.grants.allowed(session.id, this.deps.now())) outcome = 'session-grant';
-    else if (this.waitingOn(session.id, 'consent')) outcome = 'busy';
+    else if (busy) outcome = 'busy';
+    else if (signal.aborted) outcome = 'denied';
     else {
       const answer = await this.askConsent(session, src, a, signal);
       outcome = answer === 'once' ? 'allowed-once' : answer === 'session' ? 'allowed-session' : answer === 'timeout' ? 'timeout' : answer === 'off' ? 'off' : 'denied';

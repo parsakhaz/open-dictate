@@ -179,6 +179,19 @@ describe('the bridge with Dictate running', () => {
     expect(text(r)).toBe('History access is off in Dictate');
   });
 
+  it('honors cancellation before the app answers the handshake', async () => {
+    const calls: string[] = [];
+    handler = async (_s, tool) => { calls.push(tool); return {}; };
+    const b = startBridge();
+    const r = await b.raw(1, [
+      JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'ask', arguments: { question: 'Continue?' } } }),
+      JSON.stringify({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: 1 } }),
+    ].join('\n'));
+    expect(r.result?.structuredContent).toMatchObject({ reason: 'cancelled' });
+    await b.request('tools/call', { name: 'status' });
+    expect(calls).toEqual(['status']);
+  });
+
   it('passes the agent cancelling a call on to the app', async () => {
     let aborted = false;
     handler = (_s, _t, _a, signal) =>
@@ -225,6 +238,27 @@ describe('the bridge with Dictate running', () => {
     const r = await b.request('tools/call', { name: 'read_history', arguments: {} });
     expect(r.result?.isError).toBe(true);
     expect(text(r)).toMatch(/answer.*2\.0 MB.*at most 1 MB/);
+  });
+
+  it('closes connected bridges and aborts their pending calls on stop', async () => {
+    const folder = fs.mkdtempSync(path.join(dir, 'stop-'));
+    let pending: AbortSignal | undefined;
+    const app = new AgentServer(folder, channelPath(folder, process.platform, os.tmpdir()), {
+      call: (_s, _t, _a, signal) => new Promise((resolve) => {
+        pending = signal;
+        signal.addEventListener('abort', () => resolve({}));
+      }),
+    });
+    await app.start();
+    const b = startBridge({ DICTATE_AGENT_CHANNEL: app.channelFile });
+    const answer = b.request('tools/call', { name: 'status' });
+    try {
+      await expect.poll(() => pending).toBeDefined();
+    } finally {
+      app.stop();
+    }
+    expect((await answer).result?.isError).toBe(true);
+    await expect.poll(() => pending?.aborted).toBe(true);
   });
 
   it('refuses a bridge with the wrong token', async () => {

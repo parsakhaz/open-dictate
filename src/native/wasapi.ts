@@ -197,27 +197,22 @@ export function open(ep: Endpoint, startNow = true, opts: OpenOptions = {}): Was
     t = n;
     return Math.round(d);
   };
-  const ac = [null];
-  check(call(ep.device, 3, T.Activate, IID_IAudioClient, CLSCTX_ALL, null, ac), 'Activate(IAudioClient)');
-  let client = ac[0];
-  if (opts.raw || opts.category !== undefined) {
-    // IAudioClient2::SetClientProperties must come before Initialize.
-    const c2 = [null];
-    check(call(ep.device, 3, T.Activate, IID_IAudioClient2, CLSCTX_ALL, null, c2), 'Activate(IAudioClient2)');
-    release(client);
-    client = c2[0];
-    const props = Buffer.alloc(16);
-    props.writeUInt32LE(16, 0);
-    props.writeInt32LE(0, 4);
-    props.writeInt32LE(opts.category ?? 0, 8);
-    props.writeUInt32LE(opts.raw ? 1 : 0, 12);
-    check(call(client, 16, T.SetClientProperties, props), 'SetClientProperties');
-  }
-  lastOpen.activate = lap();
+  let client: unknown = null;
   const fmtOut = [null];
   let event: unknown = null;
   let capture: unknown = null;
   try {
+    const ac = [null];
+    check(call(ep.device, 3, T.Activate, opts.raw || opts.category !== undefined ? IID_IAudioClient2 : IID_IAudioClient, CLSCTX_ALL, null, ac), 'Activate(IAudioClient)');
+    client = ac[0];
+    if (opts.raw || opts.category !== undefined) {
+      const props = Buffer.alloc(16);
+      props.writeUInt32LE(16, 0);
+      props.writeInt32LE(opts.category ?? 0, 8);
+      props.writeUInt32LE(opts.raw ? 1 : 0, 12);
+      check(call(client, 16, T.SetClientProperties, props), 'SetClientProperties');
+    }
+    lastOpen.activate = lap();
     check(call(client, 8, T.GetMixFormat, fmtOut), 'GetMixFormat');
     const f = koffi.decode(fmtOut[0], WFX) as { wFormatTag: number; nChannels: number; nSamplesPerSec: number; wBitsPerSample: number; SubFormat: { Data1: number } };
     const sub = f.wFormatTag === WAVE_FORMAT_EXTENSIBLE ? f.SubFormat.Data1 : f.wFormatTag;
@@ -299,6 +294,7 @@ export function open(ep: Endpoint, startNow = true, opts: OpenOptions = {}): Was
     if (fmtOut[0]) CoTaskMemFree(fmtOut[0]);
     release(capture);
     release(client);
+    release(ep.device);
     if (event) CloseHandle(event);
     throw err;
   }

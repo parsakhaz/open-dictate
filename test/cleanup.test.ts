@@ -1,12 +1,12 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { defaultSettings, EMBERON_GGUF } from '../src/core/settings';
 import { Cleanup } from '../src/main/cleanup';
 
 let cleanup: Cleanup | undefined;
-afterEach(() => cleanup?.stopAll());
+afterEach(() => { cleanup?.dispose(); vi.useRealTimers(); });
 
 /** An Emberon-only chain whose llama-server and model are not installed yet. */
 function uninstalled() {
@@ -21,6 +21,13 @@ function uninstalled() {
 }
 
 describe('Cleanup background check', () => {
+  it('releases the background timer on disposal', () => {
+    vi.useFakeTimers();
+    const { c } = uninstalled();
+    c.dispose();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it('starts a server by itself once its llama-server and model appear', () => {
     const { c, install } = uninstalled();
     c.sync();

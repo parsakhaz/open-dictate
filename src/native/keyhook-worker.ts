@@ -157,11 +157,12 @@ function apply(m: ToHook): void {
 }
 
 const hook = SetWindowsHookExW(WH_KEYBOARD_LL, keyProc, hmod, 0);
-if (!hook) post({ type: 'error', message: 'SetWindowsHookExW failed' });
-else {
-  tid = GetCurrentThreadId();
-  post({ type: 'ready', tid });
+if (!hook) {
+  post({ type: 'error', message: 'SetWindowsHookExW failed' });
+  process.exit(1);
 }
+tid = GetCurrentThreadId();
+post({ type: 'ready', tid });
 
 function sendMask(): void {
   const ki = (up: boolean) => ({ type: 1, u: { ki: { wVk: VK_MASK, wScan: 0, dwFlags: up ? 2 : 0, time: 0, dwExtraInfo: DICTATE_EXTRA } } });

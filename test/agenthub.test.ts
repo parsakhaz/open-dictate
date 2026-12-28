@@ -220,6 +220,24 @@ describe('notify', () => {
   });
 });
 
+it('reserves each question while looking up the tab, without blocking a different kind', async () => {
+  const { hub, access } = setup({ historyOn: true });
+  const s = inTab();
+  const ask = hub.call(s, 'ask', { question: 'First?' }, sig());
+  const second = hub.call(s, 'ask', { question: 'Second?' }, sig());
+  const history = hub.call(s, 'read_history', {}, sig());
+  const duplicate = hub.call(s, 'read_history', {}, sig());
+  expect(hub.waitingOn(s.id, 'ask')).toBe(true);
+  expect(hub.waitingOn(s.id, 'consent')).toBe(true);
+  expect(await second).toEqual({ answered: false, reason: 'busy' });
+  expect(await duplicate).toEqual({ granted: false, reason: 'busy' });
+  expect(access.at(-1)?.outcome).toBe('busy');
+  hub.sessionClosed(s.id);
+  await Promise.all([ask, history]);
+  expect(hub.waitingOn(s.id, 'consent')).toBe(false);
+  expect(hub.waitingOn(s.id, 'ask')).toBe(false);
+});
+
 describe('ask', () => {
   it('returns the clicked choice (J9)', async () => {
     const { hub } = setup();

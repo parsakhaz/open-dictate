@@ -339,9 +339,6 @@ export async function installCleanupRuntime(source: string, binDir: string, plat
   const parent = path.dirname(target);
   await fs.promises.mkdir(parent, { recursive: true });
   const staged = await fs.promises.mkdtemp(path.join(parent, '.dictate-runtime-'));
-  const backup = path.join(parent, `.dictate-runtime-previous-${randomUUID()}`);
-  let previousMoved = false;
-  let installed = false;
   try {
     // Materialize upstream library links before touching the installed runtime. Copying directly
     // over an old dangling link follows that destination and fails after the temporary source is gone.
@@ -349,27 +346,28 @@ export async function installCleanupRuntime(source: string, binDir: string, plat
     const executable = path.join(staged, platform === 'win32' ? 'llama-server.exe' : 'llama-server');
     if (!(await fs.promises.stat(executable)).isFile()) throw new Error('The replacement cleanup runtime has no server executable');
     if (platform !== 'win32') await fs.promises.chmod(executable, 0o755);
-    const previous = await fs.promises.lstat(target).catch((error: NodeJS.ErrnoException) => {
-      if (error.code === 'ENOENT') return undefined;
-      throw error;
-    });
-    if (previous && (!previous.isDirectory() || previous.isSymbolicLink())) throw new Error('The cleanup runtime destination must be a real directory');
-    if (previous) { await fs.promises.rename(target, backup); previousMoved = true; }
-    try {
-      await fs.promises.rename(staged, target);
-      installed = true;
-    } catch (error) {
-      if (previousMoved) {
-        try { await fs.promises.rename(backup, target); previousMoved = false; }
-        catch (rollbackError) { throw new AggregateError([error, rollbackError], `Cleanup runtime replacement failed; the previous runtime remains at ${backup}`); }
-      }
-      throw error;
-    }
+    await replaceDirectory(staged, target, 'cleanup runtime');
   } finally {
     await fs.promises.rm(staged, { recursive: true, force: true });
-    // Removing the renamed directory unlinks stale destination links without traversing their targets.
-    if (installed && previousMoved) await fs.promises.rm(backup, { recursive: true, force: true });
   }
+}
+
+async function replaceDirectory(staged: string, target: string, name: string): Promise<void> {
+  const previous = await fs.promises.lstat(target).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== 'ENOENT') throw error;
+  });
+  if (!previous) return fs.promises.rename(staged, target);
+  if (!previous.isDirectory() || previous.isSymbolicLink()) throw new Error(`The ${name} destination must be a real directory`);
+  const backup = `${target}.previous-${randomUUID()}`;
+  await fs.promises.rename(target, backup);
+  try {
+    await fs.promises.rename(staged, target);
+  } catch (error) {
+    try { await fs.promises.rename(backup, target); }
+    catch (rollbackError) { throw new AggregateError([error, rollbackError], `The previous ${name} remains at ${backup}`); }
+    throw error;
+  }
+  await fs.promises.rm(backup, { recursive: true, force: true });
 }
 
 export class SetupManager {
@@ -398,8 +396,7 @@ export class SetupManager {
         if (asset === SPEECH_ASSET) {
           if (!speechInstalled(unpacked)) throw new Error('The speech archive did not contain the expected model files');
           const target = path.join(options.modelsDir, STT_MODEL);
-          if (fs.existsSync(target)) await fs.promises.rm(target, { recursive: true });
-          await fs.promises.rename(path.join(unpacked, STT_MODEL), target);
+          await replaceDirectory(path.join(unpacked, STT_MODEL), target, 'speech model');
         } else {
           const exe = findExecutable(unpacked, serverName(options.platform));
           if (!exe) throw new Error('The llama.cpp archive did not contain llama-server');

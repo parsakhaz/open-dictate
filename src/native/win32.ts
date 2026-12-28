@@ -88,7 +88,10 @@ export const VK_CONTROL = 0x11;
 export const VK_V = 0x56;
 
 export function sendCtrlV(): number {
-  return sendKeys([{ vk: VK_CONTROL }, { vk: VK_V }, { vk: VK_V, up: true }, { vk: VK_CONTROL, up: true }]);
+  const sent = sendKeys([{ vk: VK_CONTROL }, { vk: VK_V }, { vk: VK_V, up: true }, { vk: VK_CONTROL, up: true }]);
+  if (sent === 2) sendKeys([{ vk: VK_V, up: true }]);
+  if (sent > 0 && sent < 4) sendKeys([{ vk: VK_CONTROL, up: true }]);
+  return sent;
 }
 
 export function sendEnter(): boolean {

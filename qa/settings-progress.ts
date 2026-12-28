@@ -5,6 +5,7 @@ import path from 'node:path';
 import { app, BrowserWindow, ipcMain } from 'electron';
 import { bindingLabel } from '../src/core/hotkeys';
 import { defaultSettings } from '../src/core/settings';
+import { approveTerm } from '../src/core/vocabproposals';
 
 app.disableHardwareAcceleration();
 app.setPath('userData', process.env.DICTATE_SETTINGS_QA_PROFILE!);
@@ -34,7 +35,19 @@ void app.whenReady().then(async () => {
   ipcMain.handle('dictate:practice', (_event, on: boolean) => { practice.push(on); });
   ipcMain.handle('dictate:take-page', () => null);
   ipcMain.handle('dictate:get-state', state);
-  ipcMain.handle('dictate:set-settings', (_event, patch) => { settings = { ...settings, ...patch }; return state(); });
+  let releaseOlder: (() => void) | undefined;
+  ipcMain.handle('dictate:set-settings', async (_event, patch) => {
+    settings = { ...settings, ...patch };
+    const reply = state();
+    if (patch.historyLimit === 50) await new Promise<void>((resolve) => { releaseOlder = resolve; });
+    return reply;
+  });
+  ipcMain.handle('dictate:agents-vocab', (_event, { term, approve }) => {
+    assert.equal(approve, true);
+    const result = approveTerm(settings.vocabulary, settings.vocabularyPending, term);
+    settings = { ...settings, vocabulary: result.vocabulary, vocabularyPending: result.pending };
+    return state();
+  });
   ipcMain.handle('dictate:finish-onboarding', (_event, on: boolean) => { onboardingChoice = on; settings.onboarded = true; return state(); });
   ipcMain.on('dictate:renderer-error', (_event, page, message) => { console.error(`renderer error ${page}: ${message}`); report.error = `${page}: ${message}`; });
   const win = new BrowserWindow({ width: 1000, height: 800, show: true, webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, sandbox: true } });
@@ -143,6 +156,59 @@ void app.whenReady().then(async () => {
     await check(`document.body.innerText.includes('dictate 0.1.1')`, 'Keyboard blur must still flush a deferred state refresh');
     report.keyboardBlurRefreshes = true;
     step('keyboardBlurRefreshes');
+
+    const navigate = (label: string) => js(`[...document.querySelectorAll('nav button')].find(e => e.textContent.includes(${JSON.stringify(label)})).click()`);
+    await navigate('History');
+    await js(`for (const n of ['50','1000']) {
+      const select = document.querySelector('main select');
+      select.value = n;
+      select.dispatchEvent(new Event('change'));
+    }`);
+    for (let n = 0; n < 100 && settings.historyLimit !== 1000; n++) await pause(20);
+    assert.equal(settings.historyLimit, 1000);
+    releaseOlder!();
+    await pause(100);
+    await check(`document.querySelector('main select').value === '1000'`, 'A late reply restored an older history limit');
+
+    await navigate('Vocabulary');
+    await js(`document.querySelector('.toolbar input').focus()`);
+    settings = { ...settings, vocabulary: [{ term: 'Harbor' }], vocabularyPending: [{ term: 'Seaview', aliases: [], reason: '', source: 'QA', at: new Date().toISOString() }] };
+    win.webContents.send('dictate:state', state());
+    await pause(60);
+    await check(`document.activeElement === document.querySelector('.toolbar input')`, 'A vocabulary update interrupted typing');
+    await js('document.activeElement.blur()');
+    await pause(80);
+    await check(`document.querySelector('.vocabrow input')?.value === 'Harbor'`, 'Vocabulary did not refresh on blur');
+
+    await js(`window.edit = (index, value) => {
+      const input = document.querySelectorAll('.vocabrow input')[index];
+      input.focus();
+      input.value = value;
+      input.dispatchEvent(new Event('input'));
+    }; edit(0, 'Harbour')`);
+    win.webContents.send('dictate:state', state());
+    await pause(40);
+    await js('document.activeElement.blur()');
+    await pause(40);
+    await js(`edit(1, 'harbor');
+      document.activeElement.blur();
+      [...document.querySelectorAll('button')].find(b => b.textContent === 'Approve').click()`);
+    for (let n = 0; n < 100 && !settings.vocabulary[0]?.aliases?.length; n++) await pause(20);
+    await pause(550);
+    assert.deepEqual(settings.vocabulary, [{ term: 'Harbour', aliases: ['harbor'] }, { term: 'Seaview' }]);
+    await check(`[...document.querySelectorAll('.vocabrow input')].some(input => input.value === 'Seaview')`, 'Approval was lost during an edit');
+
+    await js(`window.released = [];
+      navigator.mediaDevices.getUserMedia = async () => ({ getTracks: () => [{ stop: () => released.push('track') }] });
+      window.AudioContext = class {
+        createAnalyser() { throw new Error('meter unavailable'); }
+        async close() { released.push('context'); }
+      }; void 0;`);
+    win.webContents.send('dictate:state', { ...state(), automation: false });
+    await pause(60);
+    await navigate('Microphone');
+    await check(`released.join() === 'track,context' && !!document.querySelector('.meter.unavailable')`, 'Meter setup left the mic open');
+    step('settingsRefreshAndMeterCleanup');
     report.ok = !report.error;
     step('ok');
   } catch (error) { report.error = (error as Error).stack ?? String(error); }

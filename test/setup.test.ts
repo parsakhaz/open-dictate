@@ -1,11 +1,12 @@
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { EMBERON_GGUF, GEMMA_GGUF, STT_MODEL } from '../src/core/settings';
-import { SPEECH_FILES } from '../src/main/downloads';
+import { SPEECH_ASSET, SPEECH_FILES } from '../src/main/downloads';
 import {
   archiveTar, assetsFor, downloadAssets, type DownloadProgress, downloadVerified, type DownloadAsset, essentialsInstalled,
   installCleanupRuntime, llamaAssetFor, remainingBytes, runtimeInstalled, SetupManager,
@@ -26,6 +27,38 @@ async function downloadCase(bytes: string, mutate: Partial<DownloadAsset> = {}) 
 }
 
 describe('verified model setup', () => {
+  it('restores the previous speech model if the extracted replacement cannot move into place', async () => {
+    const modelsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dictate-speech-'));
+    temporary.push(modelsDir);
+    const target = path.join(modelsDir, STT_MODEL);
+    const archive = path.join(modelsDir, '.downloads', SPEECH_ASSET.name);
+    fs.mkdirSync(path.dirname(archive));
+    fs.mkdirSync(target);
+    const sizes = { ...SPEECH_FILES };
+    const bytes = SPEECH_ASSET.bytes;
+    const rename = fs.promises.rename;
+    try {
+      for (const file of Object.keys(sizes)) {
+        fs.writeFileSync(path.join(target, file), 'new');
+        SPEECH_FILES[file] = 3;
+      }
+      execFileSync(archiveTar(), ['-cf', archive, '-C', modelsDir, STT_MODEL]);
+      SPEECH_ASSET.bytes = fs.statSync(archive).size;
+      fs.writeFileSync(path.join(target, 'tokens.txt'), 'previous');
+      const fail = vi.spyOn(fs.promises, 'rename').mockImplementation(async (from, to) => {
+        if (to === target && path.basename(String(from)) === STT_MODEL) throw new Error('promotion failed');
+        return rename(from, to);
+      });
+      try {
+        await expect(new SetupManager().install('speech', { modelsDir, binDir: modelsDir, arch: process.arch, platform: process.platform })).rejects.toThrow('promotion failed');
+      } finally { fail.mockRestore(); }
+      expect(fs.readFileSync(path.join(target, 'tokens.txt'), 'utf8')).toBe('previous');
+    } finally {
+      Object.assign(SPEECH_FILES, sizes);
+      SPEECH_ASSET.bytes = bytes;
+    }
+  });
+
   // The Unix llama archives contain shared-library symlinks; the Windows ZIP contains real DLLs.
   it.runIf(process.platform !== 'win32')('repairs dangling destination library links without following them outside the owned runtime', async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dictate-runtime-repair-'));

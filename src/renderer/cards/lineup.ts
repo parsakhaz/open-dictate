@@ -11,53 +11,61 @@ interface Data {
   candidates: { label: string; thumb?: string; text?: string }[];
 }
 
-/** Decoded thumbnails by card and place, so a redraw draws at once. */
-const bitmaps = new Map<string, ImageBitmap | 'failed' | Promise<void>>();
-
-/** Puts the decoded thumbnail into a tile, in place of its label. */
-function paint(el: HTMLElement, key: string): boolean {
-  const bmp = bitmaps.get(key);
-  if (!(bmp instanceof ImageBitmap) || el.querySelector('canvas')) return bmp instanceof ImageBitmap;
-  const cv = h('canvas', { width: bmp.width, height: bmp.height });
-  cv.getContext('2d')?.drawImage(bmp, 0, 0);
-  el.prepend(cv);
-  el.querySelector('.lu-l')?.remove();
-  return true;
+interface Thumbnail {
+  source: string;
+  tile: HTMLElement;
+  bitmap?: ImageBitmap;
 }
 
-function decode(key: string, b64: string): void {
-  if (bitmaps.has(key)) return;
-  const bytes = Uint8Array.from(atob(b64), (ch) => ch.charCodeAt(0));
-  bitmaps.set(
-    key,
-    createImageBitmap(new Blob([bytes], { type: 'image/png' })).then(
-      (bmp) => {
-        bitmaps.set(key, bmp);
-        // The card may have been redrawn meanwhile: paint whichever tile shows this one now.
-        for (const el of document.querySelectorAll<HTMLElement>('.lu-tile')) if (el.dataset.key === key) paint(el, key);
-      },
-      () => {
-        bitmaps.set(key, 'failed');
-      },
-    ),
-  );
+const thumbnails = new Map<string, Thumbnail>();
+
+function paint(thumb: Thumbnail, bmp: ImageBitmap): void {
+  const cv = h('canvas', { width: bmp.width, height: bmp.height });
+  cv.getContext('2d')?.drawImage(bmp, 0, 0);
+  thumb.tile.prepend(cv);
+  thumb.tile.querySelector('.lu-l')?.remove();
+}
+
+function decode(key: string, source: string, tile: HTMLElement): void {
+  const cached = thumbnails.get(key);
+  if (cached) {
+    cached.tile = tile;
+    if (cached.bitmap) paint(cached, cached.bitmap);
+    return;
+  }
+  const thumb: Thumbnail = { source, tile };
+  thumbnails.set(key, thumb);
+  const bytes = Uint8Array.from(atob(source), (ch) => ch.charCodeAt(0));
+  void createImageBitmap(new Blob([bytes], { type: 'image/png' })).then((bmp) => {
+    if (thumbnails.get(key) !== thumb) return bmp.close();
+    thumb.bitmap = bmp;
+    paint(thumb, bmp);
+  }, () => { /* Keep the label for an unreadable image. */ });
 }
 
 function tile(c: CardDto, i: number, cand: Data['candidates'][number]): HTMLElement {
   const key = `${c.id}:${i}`;
   const el = h('div.lu-tile', { title: cand.label, 'data-key': key }, h('span.lu-n', {}, String(i + 1)));
   if (cand.thumb) {
-    decode(key, cand.thumb);
-    if (!paint(el, key)) el.append(h('span.lu-l', {}, cand.label));
+    el.append(h('span.lu-l', {}, cand.label));
+    decode(key, cand.thumb, el);
   } else el.append(h('span.lu-l', {}, cand.text ? `“${cand.text}”` : cand.label));
   return el;
 }
 
 export const lineup: CardBody = {
+  dispose() {
+    for (const thumb of thumbnails.values()) thumb.bitmap?.close();
+    thumbnails.clear();
+  },
   parts(c, ctx) {
     const d = (c.data ?? { pick: 'many', candidates: [] }) as Data;
-    // Only the card on top keeps its thumbnails.
-    for (const key of bitmaps.keys()) if (!key.startsWith(`${c.id}:`)) bitmaps.delete(key);
+    const sources = new Map(d.candidates.map((cand, i) => [`${c.id}:${i}`, cand.thumb]));
+    for (const [key, thumb] of thumbnails) {
+      if (sources.get(key) === thumb.source) continue;
+      thumb.bitmap?.close();
+      thumbnails.delete(key);
+    }
     const parts: HTMLElement[] = [h('div.title', {}, plainTitle(c.title))];
     if (c.message) parts.push(message(c.message));
     const open = (e: Event) => {

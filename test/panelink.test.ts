@@ -69,6 +69,8 @@ describe('PaneLink tab names', () => {
     const link = new PaneLink({ paneDir: pane.paneDir, log: () => undefined, onEvent: () => undefined });
     link.start();
     expect((await link.tabNames('P', 'X'))?.panelTitle).toBe('Build');
+    pane.setTitle('Renamed without a watch event');
+    expect((await link.tabNames('P', 'X'))?.panelTitle).toBe('Build');
     link.stop();
     pane.setTitle('Release');
     link.start();

@@ -239,8 +239,6 @@ async function main(): Promise<void> {
       cwd: process.cwd(),
       profile: path.dirname(path.dirname(channel)),
       runtime: process.versions.node,
-      retention: 'app_lifetime_only',
-      restart: 'App restarts lose requests and results. Do not replay automatically.',
     };
   const err = object(result).error as { code?: string } | undefined;
   if (err) process.exitCode = exitCode(err.code);

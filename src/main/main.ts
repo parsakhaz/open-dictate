@@ -145,6 +145,8 @@ interface Session {
   /** Audio is arriving: the pill's meter is live and the start cue has played (or will, once shown). */
   live: boolean;
   /** Live cleanup ("Clean up as I speak"): sentences split off the streaming transcript and cleaned early. */
+  liveTimer?: ReturnType<typeof setInterval>;
+  silentSince?: number | null;
   segmenter?: Segmenter;
   cleaner?: LiveCleanup;
   final?: (text: string) => void;
@@ -158,7 +160,7 @@ interface Session {
   route?: string;
 }
 
-let nextId = 1;
+let latestId = 0;
 /** The recording in progress, if any. */
 let rec: Session | null = null;
 /** Sessions past key release, waiting on their final. */
@@ -168,27 +170,39 @@ const cancellable = new Set<Session>();
 
 /** The hook swallows Esc while it cancels something: a recording, or a dictation still transcribing or cleaning. */
 function syncEsc(): void {
-  hook.send({ type: 'recording', on: !!rec || cancellable.size > 0 || !!replyPreview });
+  hook.send({ type: 'recording', on: !!rec || cancellable.size > 0 || replyPreviews.length > 0 });
 }
 
-/** The 2 s look at a reply before it goes to an agent; Esc cancels it. */
-let replyPreview: { cancel: () => void } | null = null;
+/** Only the visible reply counts down. A recording that takes over the pill pauses the queue. */
+const replyPreviews: { to: string; text: string; resolve: (send: boolean) => void }[] = [];
+let previewTimer: ReturnType<typeof setTimeout> | undefined;
 
 function previewReply(to: string, text: string): Promise<boolean> {
   return new Promise((resolve) => {
-    const end = (send: boolean) => {
-      clearTimeout(timer);
-      replyPreview = null;
-      syncEsc();
-      resolve(send);
-    };
-    const timer = setTimeout(() => end(true), 2000);
-    replyPreview = { cancel: () => end(false) };
+    replyPreviews.push({ to, text, resolve });
     syncEsc();
-    // A leading / ! # @ may read as a command to the agent.
-    pillSend('dictate:pill', { kind: 'reply-preview', message: text, to, warn: /^[/!#@]/.test(text) });
-    showPill(pill);
+    showPreview();
   });
+}
+
+function showPreview(): void {
+  if (previewTimer || rec || !replyPreviews.length || !sttLink.pillIsReady) return;
+  const { to, text } = replyPreviews[0];
+  pillSend('dictate:pill', { kind: 'reply-preview', message: text, to, warn: /^[/!#@]/.test(text) });
+  showPill(pill);
+  previewTimer = setTimeout(() => finishPreview(true), 2000);
+}
+
+function pausePreview(): void {
+  clearTimeout(previewTimer);
+  previewTimer = undefined;
+}
+
+function finishPreview(send: boolean): void {
+  pausePreview();
+  replyPreviews.shift()!.resolve(send);
+  syncEsc();
+  showPreview();
 }
 
 /** Where the top card reaches in the pill window (CSS pixels), and how tall its head is, from the renderer. */
@@ -348,6 +362,7 @@ function hotkeyLabel(i = 0): string {
 }
 
 function idleTray(): void {
+  showPreview();
   if (rec || finishing.size) return;
   agents?.setDictating(false);
   setTray(!sttReady ? (sttError ? 'error' : 'loading') : 'idle');
@@ -355,7 +370,34 @@ function idleTray(): void {
   updater?.activity();
 }
 
+function wirePill(w: Electron.BrowserWindow): void {
+  pill = w;
+  w.on('close', (event) => {
+    if (quitting || pill !== w) return;
+    event.preventDefault();
+    if (previewTimer) return finishPreview(false);
+    agents?.dismissTop();
+    w.hide();
+  });
+  w.webContents.on('did-start-loading', () => {
+    if (pill !== w) return;
+    pausePreview();
+    sttLink.pillGone();
+  });
+  w.webContents.on('render-process-gone', (_e, d) => {
+    if (quitting || pill !== w) return;
+    log('error', `pill renderer gone: ${d.reason}`);
+    pausePreview();
+    sttLink.pillGone();
+    wirePill(createPill());
+    w.destroy();
+    restartStt(500);
+  });
+}
+
 function pillSend(channel: string, ...args: unknown[]): void {
+  // A completion or toast must not cover the recipient while Escape can still cancel this reply.
+  if (previewTimer && channel === 'dictate:pill') return;
   if (!pill.isDestroyed()) pill.webContents.send(channel, ...args);
   if (channel === 'dictate:pill') pillShot(args[0] as { kind: string; mode?: string });
 }
@@ -472,12 +514,10 @@ function onHotkey(a: HotkeyAction): void {
 /** Key down (or host.recording): capture starts at once; the pill waits until it is a hold or a double-tap. */
 function startRecording(route = surfaces?.dictationRoute()): void {
   if (rec) return;
-  if (!sttReady) {
-    // Show why nothing happens, but only for a real press (mode), not a tap.
-    rec = { id: nextId++, mode: null, shown: false, releasedAt: 0, partial: '', live: false, abort: new AbortController(), route };
-    return;
-  }
-  rec = { id: nextId++, mode: null, shown: false, releasedAt: 0, partial: '', live: false, abort: new AbortController(), route };
+  pausePreview();
+  rec = { id: ++latestId, mode: null, shown: false, releasedAt: 0, partial: '', live: false, abort: new AbortController(), route };
+  // The mode event explains a missing model once this is a real press.
+  if (!sttReady) return;
   // The pointer over a card at key down (or Reply) sends this one dictation to it; a route's words never answer a card.
   const armed = agents?.armed;
   rec.reply = route ? undefined : (surfaces?.replyTarget() ?? agents?.replyTarget(pointerOverCard()) ?? undefined);
@@ -491,25 +531,38 @@ function startRecording(route = surfaces?.dictationRoute()): void {
   cleanup.touch();
   // Capture starts at key down so the first word is not lost; the pill waits until this is a hold or a double-tap.
   keyDownAt = performance.timeOrigin + performance.now();
+  pillSend('dictate:reset-partial');
   router.start(rec.id, micDevice()?.deviceId ?? null, gainFor(micDevice()));
   startLiveCleanup(rec);
   pillSend('dictate:enumerate');
   syncEsc();
 }
 
+/** Fall back to the latest partial if the recognizer never answers. */
+async function stopCapture(s: Session): Promise<string> {
+  finishing.set(s.id, s);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const final = new Promise<string>((resolve) => {
+      s.final = resolve;
+      timer = setTimeout(() => endEarly(s, s.failed ?? 'Speech recognition timed out'), 6000);
+    });
+    router.stop(s.id);
+    return await final;
+  } finally {
+    clearTimeout(timer);
+    s.final = undefined;
+    finishing.delete(s.id);
+    applyPendingMicSwitch();
+  }
+}
+
 /** Finish an interrupted recording into history only. */
 async function keepWords(s: Session, reason: 'escape' | 'interrupted'): Promise<void> {
-  finishing.set(s.id, s);
-  const final = new Promise<string>((resolve) => {
-    s.final = resolve;
-    setTimeout(() => resolve(s.partial), 6000);
-  });
-  router.stop(s.id);
-  const raw = await final;
-  finishing.delete(s.id);
-  applyPendingMicSwitch();
+  const raw = await stopCapture(s);
   if (reason === 'interrupted') keepOnly(s, raw, 'recording interrupted', { kind: 'info', message: 'Interrupted · saved to History' });
   else cancelled(s, 'recording', raw);
+  idleTray();
 }
 
 /** Esc: nothing is pasted or sent, but what was heard is kept. */
@@ -524,11 +577,10 @@ function keepOnly(s: Session, raw: string, why: string, say: { kind: string; mes
   if (said) {
     history.add({ id: newId(), at: new Date().toISOString(), raw: said, text: said });
     saveHistory.save();
-    if (!rec?.shown) pillSend('dictate:pill', say);
+    if (s.id === latestId) pillSend('dictate:pill', say);
     pushState();
     rebuildTrayMenu();
   }
-  idleTray();
 }
 
 /** No more words will come for `s`: it ends now, with what was heard, instead of waiting for the key or the recognizer. */
@@ -551,32 +603,36 @@ async function stopRecording(): Promise<void> {
     return idleTray();
   }
   s.releasedAt = performance.now();
-  finishing.set(s.id, s);
+  stopLiveCleanup(s, false);
   cancellable.add(s);
   syncEsc();
   sound(s.failed ? 'error' : 'stop');
   setTray('processing');
   pillSend('dictate:pill', { kind: 'transcribing' });
-  const final = new Promise<string>((resolve) => {
-    s.final = resolve;
-    // A recognizer that never answers must not hang the session: use the last partial.
-    setTimeout(() => resolve(s.partial), 6000);
-  });
-  router.stop(s.id);
-  const raw = await final;
-  stopLiveCleanup(s, false);
-  finishing.delete(s.id);
-  applyPendingMicSwitch();
+  showPreview();
+  try {
+    const raw = await stopCapture(s);
+    await deliverRecording(s, s.failed && !raw.trim() ? s.partial : raw);
+  } catch (err) {
+    log('error', `dictation ${s.id} failed: ${(err as Error).message}`);
+    if (s.id === latestId) pillSend('dictate:pill', { kind: 'error', message: 'Couldn’t finish dictation' });
+  } finally {
+    cancellable.delete(s);
+    syncEsc();
+    idleTray();
+  }
+}
+
+async function deliverRecording(s: Session, raw: string): Promise<void> {
   const sttMs = performance.now() - s.releasedAt;
   if (s.abort.signal.aborted) return cancelled(s, 'transcribing', raw);
   if (!raw.trim()) {
-    cancellable.delete(s);
-    syncEsc();
     log('info', `dictation ${s.id}: nothing heard (${sttMs.toFixed(0)} ms)`);
-    pillSend('dictate:pill', s.failed ? { kind: 'error', message: s.failed } : { kind: 'info', message: 'Didn’t catch that' });
-    return idleTray();
+    if (s.failed) surfaces?.route(s.route)?.cancelled?.(s.id);
+    if (s.id === latestId) pillSend('dictate:pill', s.failed ? { kind: 'error', message: s.failed } : { kind: 'info', message: 'Didn’t catch that' });
+    return;
   }
-  pillSend('dictate:partial', raw);
+  if (s.id === latestId) pillSend('dictate:partial', raw);
   const live = s.cleaner;
   const clean = live
     ? async (heard: string) => {
@@ -598,8 +654,6 @@ async function stopRecording(): Promise<void> {
   const route = routed ? surfaces?.route(s.route) : undefined;
   if (s.failed && (reply || routed)) {
     // Half an answer can say the opposite of the whole one ("Approve, but skip the email"), so it is never sent.
-    cancellable.delete(s);
-    syncEsc();
     route?.cancelled?.(s.id);
     return keepOnly(s, raw, 'cut short, so not sent', { kind: 'error', message: `${s.failed} · saved to History` });
   }
@@ -619,37 +673,35 @@ async function stopRecording(): Promise<void> {
   };
   const deps = { chain: cleanup.deps(), sink: practice ? practiceSink : reply || routed ? replySink : sink, history, saveHistory: () => saveHistory.now(), log, clean, pressEnter: settings.pressEnter, signal: s.abort.signal };
   const result = await finishDictation(raw, cleanup.steps(), settings.output, s.releasedAt, deps, (phase) => {
-    if (phase === 'cleaning') pillSend('dictate:pill', { kind: 'cleaning' });
-    else {
+    if (phase === 'cleaning') {
+      if (s.id === latestId) pillSend('dictate:pill', { kind: 'cleaning' });
+    } else {
       // The text is going out: too late for Esc.
       cancellable.delete(s);
       syncEsc();
     }
   });
-  cancellable.delete(s);
-  syncEsc();
   if (result.cancelled) return cancelled(s, 'cleaning', raw);
   if (practice && result.entry) {
     const e = result.entry;
     settingsWin?.webContents.send('dictate:practice-result', { raw: e.raw, text: e.text, ms: e.ms ?? null, cleaned: result.steps.some((x) => x.status === 'ok') });
   }
   log('info', `dictation ${s.id}: final after ${sttMs.toFixed(0)} ms`);
+  pushState();
+  rebuildTrayMenu();
   const d = result.delivery;
   if (reply || routed) {
+    if (replyPreviews.length || rec?.shown) return;
     if (replied) pillSend('dictate:pill', replied.ok ? { kind: 'done', message: replied.message } : { kind: 'copied', message: replied.message });
     else pillSend('dictate:pill', { kind: 'info', message: 'Cancelled · nothing sent' });
-    pushState();
-    rebuildTrayMenu();
-    return idleTray();
+    return;
   }
+  if (s.id !== latestId) return;
   if (s.failed && (d?.pasted || d?.copied)) pillSend('dictate:pill', { kind: 'error', message: `${s.failed} · ${d.pasted ? 'the end may be missing' : `copied, press ${pasteKeys}`}` });
   else if (d?.pasted && d.confirmed === false) pillSend('dictate:pill', { kind: 'copied', message: 'Pasted · also on the clipboard' });
   else if (d?.pasted) pillSend('dictate:pill', { kind: 'done', message: `${settings.output === 'both' ? 'Pasted and copied' : 'Pasted'}${d.entered ? ' · Enter' : ''}` });
   else if (d?.copied) pillSend('dictate:pill', { kind: 'copied', message: settings.output === 'clipboard' ? 'Copied' : `Copied · press ${pasteKeys}` });
   else pillSend('dictate:pill', { kind: 'error', message: `Couldn’t paste · it’s in History (${bindingLabel(settings.picker)})` });
-  pushState();
-  rebuildTrayMenu();
-  idleTray();
 }
 
 // ---------- recognizer ----------
@@ -668,18 +720,41 @@ function recognizerLost(): void {
   sttReady = false;
 }
 
-/** A new model, folder or thread count, or a new pill: the recognizer starts again. */
-function restartStt(delay = 0): void {
-  recognizerLost();
+let sttRetry: ReturnType<typeof setTimeout> | undefined;
+let sttRestarts = 0;
+let sttReadyAt: number | undefined;
+
+function detachStt(): void {
+  clearTimeout(sttRetry);
+  sttLink.setWorker(undefined);
+  mainSttPort?.close();
+  mainSttPort = undefined;
   const old = stt;
   stt = undefined;
+  sttReadyAt = undefined;
   old?.kill();
-  if (delay) setTimeout(startStt, delay);
+}
+
+function restartStt(delay = 0): void {
+  detachStt();
+  if (quitting) return;
+  recognizerLost();
+  if (delay) sttRetry = setTimeout(startStt, delay);
   else startStt();
 }
 
+function retryStt(message: string): void {
+  if (quitting) return;
+  if (sttReadyAt !== undefined && performance.now() - sttReadyAt >= 30_000) sttRestarts = 0;
+  const delay = Math.min(30_000, 1000 * 2 ** sttRestarts++);
+  sttError = message;
+  log('error', `speech recognizer: ${message}, restarting in ${delay} ms`);
+  restartStt(delay);
+  setTray('error');
+  pushState();
+}
+
 function startStt(): void {
-  // A settings change can already have started a replacement before a delayed retry runs.
   if (stt || quitting) return;
   sttReady = false;
   sttError = '';
@@ -691,12 +766,21 @@ function startStt(): void {
     setTray('error');
     return;
   }
+  try {
+    launchStt(dir);
+  } catch (err) {
+    retryStt((err as Error).message);
+  }
+}
+
+function launchStt(dir: string): void {
   const child = utilityProcess.fork(path.join(appRoot(), 'out', 'engine', 'stt-worker.js'), [], { serviceName: 'dictate speech recognizer', stdio: 'pipe' });
   stt = child;
   child.stderr?.on('data', (d) => log('warn', `stt: ${String(d).trim()}`));
   child.on('message', (m: SttToMain) => {
     if (stt !== child) return;
     if (m.type === 'ready') {
+      sttReadyAt = performance.now();
       sttReady = true;
       log('info', `speech model loaded in ${(m.loadMs / 1000).toFixed(2)} s (${settings.sttThreads} threads)`);
       idleTray();
@@ -708,6 +792,10 @@ function startStt(): void {
         setTray('error');
         pushState();
       }
+    } else if (m.type === 'failed') {
+      const s = rec?.id === m.id ? rec : finishing.get(m.id);
+      log('error', `stt ${m.id}: ${m.message}`);
+      if (s) endEarly(s, 'Speech recognition stopped');
     } else if (m.type === 'partial') {
       const s = rec?.id === m.id ? rec : finishing.get(m.id);
       if (!s) return;
@@ -721,7 +809,7 @@ function startStt(): void {
         s.cleaner.revised(s.segmenter.takeRevised());
         s.cleaner.committed(committed);
       }
-      pillSend('dictate:partial', m.text);
+      if (s.id === latestId) pillSend('dictate:partial', m.text);
     } else if (m.type === 'cancelled') {
       log('info', `stt cancelled ${m.id}: ${m.audioMs.toFixed(0)} ms audio discarded`);
     } else if (m.type === 'final') {
@@ -733,45 +821,40 @@ function startStt(): void {
   child.on('exit', (code) => {
     if (stt !== child) return;
     stt = undefined;
-    sttLink.setWorker(undefined);
-    if (quitting) return;
-    recognizerLost();
-    log('error', `speech recognizer exited (${code}); restarting`);
-    setTray('error');
-    setTimeout(startStt, 1000);
+    retryStt(`exited (${code})`);
   });
   child.postMessage({ type: 'init', modelDir: dir, threads: settings.sttThreads });
-  sttLink.setWorker(child);
   // Native capture sends its audio from main.
   const { port1, port2 } = new MessageChannelMain();
-  child.postMessage({ type: 'attach' }, [port1]);
-  mainSttPort?.close();
   mainSttPort = port2;
+  child.postMessage({ type: 'attach' }, [port1]);
   port2.start();
+  sttLink.setWorker(child);
 }
 
 // The capture renderer talks to the recognizer directly, in order, without a main-process hop.
 const sttLink = new SttLink<UtilityProcess>((child) => {
   const { port1, port2 } = new MessageChannelMain();
-  child.postMessage({ type: 'attach' }, [port1]);
-  pill.webContents.postMessage('dictate:stt-port', null, [port2]);
+  try {
+    child.postMessage({ type: 'attach' }, [port1]);
+    pill.webContents.postMessage('dictate:stt-port', null, [port2]);
+  } catch (err) {
+    port2.close();
+    retryStt((err as Error).message);
+  }
 });
 
 // ---------- live cleanup ----------
 
 /** Below this (after gain) the speaker is pausing, for live cleanup's fallback sentence split. */
 const PAUSE_DBFS = -45;
-let liveTimer: ReturnType<typeof setInterval> | undefined;
-let silentSince: number | null = null;
 
 function startLiveCleanup(s: Session): void {
   const steps = cleanup.steps();
   if (!settings.liveCleanup || !steps.length) return;
   s.segmenter = new Segmenter({ ...DEFAULT_SEGMENTER, pauseMs: settings.livePauseMs });
   s.cleaner = new LiveCleanup((raw, context, signal, capMs) => runChain(raw, steps, cleanup.deps(), { context, signal, capMs }));
-  silentSince = null;
-  clearInterval(liveTimer);
-  liveTimer = setInterval(() => {
+  s.liveTimer = setInterval(() => {
     if (rec !== s || !s.segmenter || !s.cleaner) return;
     s.cleaner.committed(s.segmenter.tick(performance.now()));
   }, 100);
@@ -779,17 +862,16 @@ function startLiveCleanup(s: Session): void {
 
 /** Native capture's levels: where the speaker pauses (the browser path keeps its levels in the pill). */
 function liveLevel(rms: number): void {
-  const seg = rec?.segmenter;
-  if (!seg) return;
-  if (dbfs(rms) < PAUSE_DBFS) silentSince ??= performance.now();
-  else silentSince = null;
-  seg.silence(silentSince);
+  if (!rec?.segmenter) return;
+  if (dbfs(rms) < PAUSE_DBFS) rec.silentSince ??= performance.now();
+  else rec.silentSince = null;
+  rec.segmenter.silence(rec.silentSince);
 }
 
 /** Recording over: no more pause splits; on Esc everything stops, including requests in flight. */
 function stopLiveCleanup(s: Session, cancelled: boolean): void {
-  clearInterval(liveTimer);
-  liveTimer = undefined;
+  clearInterval(s.liveTimer);
+  s.liveTimer = undefined;
   if (cancelled) s.cleaner?.cancel();
 }
 
@@ -829,9 +911,12 @@ function micLost(id: number, label: string): void {
 
 function captureFailed(id: number, message: string): void {
   log('error', `capture ${id}: no mic could be reopened (${message}); finishing with what was heard`);
-  if (rec?.id !== id) return;
+  const s = rec?.id === id ? rec : finishing.get(id);
+  if (!s) return;
+  s.failed = 'Microphone lost';
+  if (s !== rec) return;
   machine.reset();
-  if (rec.shown) pillSend('dictate:notice', 'Microphone lost · kept what you said');
+  if (s.shown) pillSend('dictate:notice', 'Microphone lost · kept what you said');
   void stopRecording();
 }
 
@@ -856,7 +941,10 @@ function startCapture(): void {
     path.join(appRoot(), 'out', 'native', 'mic.js'),
     {
       labelFor: (id) => (id === null ? null : (devicesCache.find((d) => d.deviceId === id)?.label ?? null)),
-      stt: (m) => mainSttPort?.postMessage(m),
+      stt: (m) => {
+        try { mainSttPort?.postMessage(m); }
+        catch (err) { retryStt((err as Error).message); }
+      },
       onAudio: (m) => nativeCapture?.onWorklet(m),
       onFirst: (sid, ms, warmStream) => {
         log('info', `capture ${sid}: first audio ${ms} ms after key down (${warmStream ? 'warm' : 'cold'} mic)`);
@@ -874,9 +962,16 @@ function startCapture(): void {
   );
   nativeMic = nm;
   const events: CaptureEvents = {
-    started: (id, label, openMs) => log('info', `capture ${id} on "${label}" (native), mic open in ${openMs} ms`),
+    started: (id, label, openMs) => {
+      router.nativeStarted(id);
+      log('info', `capture ${id} on "${label}" (native), mic open in ${openMs} ms`);
+    },
     error: (id, message) => {
-      if (!router.nativeFailed(id, message)) captureError(id, message);
+      if (router.nativeFailed(id, message)) return;
+      if (nativeCapture?.current === id) {
+        log('warn', `capture ${id}: mic switch failed (${message})`);
+        if (rec?.id === id && rec.shown) pillSend('dictate:notice', 'Couldn’t switch microphones');
+      } else captureError(id, message);
     },
     lost: micLost,
     failed: captureFailed,
@@ -1095,8 +1190,8 @@ function onHook(e: FromHook): void {
     return;
   }
   // Esc during a reply's preview: nothing is sent.
-  if (e.down && e.vk === VK.Escape && !rec && replyPreview) {
-    replyPreview.cancel();
+  if (e.down && e.vk === VK.Escape && previewTimer) {
+    finishPreview(false);
     return;
   }
   // Esc with the pointer over an agent's card dismisses it (the app in front sees the Esc too).
@@ -1274,9 +1369,9 @@ async function startUpdater(): Promise<void> {
     // require, not import(): a dynamic ESM import of a package inside app.asar fails in the packaged app.
     const { autoUpdater } = require('electron-updater') as typeof import('electron-updater');
     autoUpdater.autoDownload = true;
-    autoUpdater.autoInstallOnAppQuit = true;
     autoUpdater.logger = null;
     engine = {
+      setInstallOnQuit: (on) => { autoUpdater.autoInstallOnAppQuit = on; },
       check: async () => {
         await autoUpdater.checkForUpdates();
       },
@@ -1378,7 +1473,10 @@ function updateSettings(patch: Partial<Settings>): void {
   settings = parseSettings({ ...settings, ...patch }, runtimeDefaults(settings.vocabulary, { platform: process.platform, userData: userData() }));
   saveSettings.save();
   if (['hotkeys', 'toggle', 'picker', 'tapMs', 'doubleTapMs', 'inbox', 'snooze', 'voice', 'point'].some((k) => k in patch)) applyBindings();
-  if (patch.historyLimit !== undefined) history.setLimit(settings.historyLimit);
+  if (settings.historyLimit !== before.historyLimit) {
+    history.setLimit(settings.historyLimit);
+    if (settings.historyLimit < before.historyLimit) saveHistory.now();
+  }
   if (patch.micWarm !== undefined) warm?.settingChanged();
   if (patch.pillText !== undefined || patch.pillPosition !== undefined) pillConfig();
   if (patch.pillPosition !== undefined) {
@@ -1533,21 +1631,23 @@ function registerIpc(): void {
     if (typeof url === 'string' && /^https:\/\/\S+$/.test(url)) return shell.openExternal(url);
   });
 
-  ipcMain.on('dictate:pill-ready', () => {
+  ipcMain.on('dictate:pill-ready', (event) => {
+    if (event.sender !== pill.webContents) return;
     log('info', 'pill ready');
     pillConfig();
     // Cards that arrived while the page was still loading.
     agents?.render();
     sttLink.pillReady();
+    showPreview();
   });
   ipcMain.on('dictate:pill-content', (event, visible: unknown) => {
     if (event.sender !== pill.webContents) return;
     if (visible === true) showPill(pill);
-    else if (visible === false) pill.hide();
+    else if (visible === false && !previewTimer) pill.hide();
   });
   ipcMain.on('dictate:renderer-error', (_e, page: string, message: string) => log('error', `renderer ${page}: ${String(message).slice(0, 2000)}`));
   ipcMain.on('dictate:pill-hidden', () => {
-    if (!rec?.shown && !cardsShown && !extraRects.length) pill.hide();
+    if (!rec?.shown && !previewTimer && !cardsShown && !extraRects.length) pill.hide();
   });
   ipcMain.on('dictate:extra-rects', (_e, rs: unknown) => {
     extraRects = Array.isArray(rs) ? rs.filter((r): r is Rect => !!r && [r.x, r.y, r.width, r.height].every(Number.isFinite)) : [];
@@ -1687,18 +1787,7 @@ async function main(): Promise<void> {
   registerIpc();
   startCapture();
   void startUpdater().catch((e) => log('error', `updater did not start: ${e instanceof Error ? e.message : String(e)}`));
-  pill = createPill();
-  pill.on('close', (event) => {
-    if (!quitting) { event.preventDefault(); agents?.dismissTop(); pill.hide(); }
-  });
-  pill.webContents.on('render-process-gone', (_e, d) => {
-    log('error', `pill renderer gone: ${d.reason}`);
-    if (!quitting) {
-      sttLink.pillGone();
-      pill = createPill();
-      restartStt(500);
-    }
-  });
+  wirePill(createPill());
   startStt();
   cleanup.sync();
   picker = new PickerController({
@@ -1962,8 +2051,8 @@ app.on('before-quit', () => {
   setup.cancel();
   hook?.stop();
   nativeMic?.stop();
-  cleanup?.stopAll();
-  stt?.kill();
+  cleanup?.dispose();
+  detachStt();
   agents?.stop();
   surfaces?.stop();
   sheet?.destroy();

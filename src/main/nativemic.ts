@@ -21,16 +21,20 @@ export interface NativeMicDeps {
   keyDownAt(): number;
 }
 
+const WORKER_TIMEOUT_MS = 10_000;
+type Endpoints = Extract<FromMic, { type: 'endpoints' }>['list'];
 type Opened = Extract<FromMic, { type: 'opened' }>;
 
 export class NativeMic implements CaptureBackend {
   private readonly worker: Worker;
   private readonly port: MessageChannel['port1'];
   readonly ready: Promise<boolean>;
+  private finishReady!: (ok: boolean) => void;
   private waiting: ((m: Opened | Error) => void) | null = null;
-  private current = 0;
+  private listing?: { result: Promise<Endpoints>; resolve: (list: Endpoints) => void };
+  private stopped = false;
+  private current?: { gen: number; ended?: () => void };
   private lastWarm = false;
-  private readonly ended = new Map<number, () => void>();
   /** A named mic failed to open natively in this start: the default must not stand in for it. */
   private namedFailed = false;
   warm?: WarmMic;
@@ -44,19 +48,38 @@ export class NativeMic implements CaptureBackend {
     this.port = port1;
     this.worker = new Worker(script, { workerData: { port: port2, fakeWav }, transferList: [port2] });
     this.ready = new Promise((resolve) => {
+      const timer = setTimeout(() => this.shutdown('startup timed out'), WORKER_TIMEOUT_MS);
+      this.finishReady = (ok) => {
+        clearTimeout(timer);
+        resolve(ok);
+      };
       this.worker.once('message', (m: { type: string; message?: string }) => {
-        if (m.type !== 'ready') deps.log('warn', `native mic unavailable: ${m.message}`);
-        resolve(m.type === 'ready');
-      });
-      this.worker.once('error', (err) => {
-        deps.log('error', `native mic worker: ${err.message}`);
-        resolve(false);
+        if (m.type === 'ready') this.finishReady(true);
+        else this.shutdown(m.message ?? 'startup failed');
       });
     });
+    this.worker.on('error', (err) => this.shutdown(err.message));
+    this.worker.on('exit', (code) => this.shutdown(`worker exited with code ${code}`));
     this.port.on('message', (m: FromMic) => this.onMessage(m));
   }
 
+  private shutdown(reason?: string): void {
+    if (this.stopped) return;
+    this.stopped = true;
+    if (reason) this.deps.log('warn', `native mic: ${reason}`);
+    this.finishReady(false);
+    this.waiting?.(new Error(reason ?? 'native mic stopped'));
+    this.waiting = null;
+    this.listing?.resolve([]);
+    this.port.close();
+    void this.worker.terminate();
+    const ended = this.current?.ended;
+    this.current = undefined;
+    if (reason) ended?.();
+  }
+
   private send(m: ToMic): void {
+    if (this.stopped) return;
     this.port.postMessage(m);
   }
 
@@ -75,8 +98,15 @@ export class NativeMic implements CaptureBackend {
       case 'first':
         this.deps.onFirst(m.sid, m.ms, this.lastWarm);
         return;
-      case 'ended':
-        this.ended.get(m.gen)?.();
+      case 'ended': {
+        if (this.current?.gen !== m.gen) return;
+        const { ended } = this.current;
+        this.current = undefined;
+        ended?.();
+        return;
+      }
+      case 'endpoints':
+        this.listing?.resolve(m.list);
         return;
       case 'error':
         this.deps.log('warn', `native mic: ${m.message}`);
@@ -86,23 +116,30 @@ export class NativeMic implements CaptureBackend {
 
   /** Closes a warm stream (WarmMic's decision). */
   closeWarm(): void {
-    this.send({ type: 'close', gen: this.current });
+    if (this.current) this.send({ type: 'close', gen: this.current.gen });
+    this.current = undefined;
   }
 
   // ---------- CaptureBackend ----------
 
   async prepare(): Promise<void> {
-    if (!(await this.ready)) throw new Error('native mic unavailable');
+    if (!(await this.ready) || this.stopped) throw new Error('native mic unavailable');
   }
 
   async open(deviceId: string | null): Promise<MicStream> {
+    if (this.stopped) throw new Error('native mic unavailable');
+    if (this.waiting) throw new Error('native mic already opening');
     if (deviceId === null && this.namedFailed) {
       this.namedFailed = false;
       throw new Error('the chosen mic could not be opened natively');
     }
     const label = deviceId === null ? null : this.deps.labelFor(deviceId);
     const opened = await new Promise<Opened | Error>((resolve) => {
-      this.waiting = resolve;
+      const timer = setTimeout(() => this.shutdown('open timed out'), WORKER_TIMEOUT_MS);
+      this.waiting = (m) => {
+        clearTimeout(timer);
+        resolve(m);
+      };
       this.send({ type: 'open', label, t0: this.deps.keyDownAt() });
     });
     if (opened instanceof Error) {
@@ -110,22 +147,24 @@ export class NativeMic implements CaptureBackend {
       throw opened;
     }
     this.namedFailed = false;
-    this.current = opened.gen;
+    // Reopening the same endpoint reuses the worker generation, but transfers ownership to a new handle.
+    const handle = { gen: opened.gen };
+    this.current = handle;
     this.lastWarm = opened.warm;
     this.warm?.started();
     this.deps.onOpened(opened.label, opened.bluetooth, opened.warm, opened.openMs);
-    const gen = opened.gen;
     return {
       label: opened.label,
       stop: () => {
-        this.ended.delete(gen);
-        // Replaced by a newer stream (a device switch): the worker already closed it.
-        if (gen !== this.current) return;
+        if (this.current !== handle) return;
+        this.current.ended = undefined;
         // WarmMic keeps it open, or closes it through closeWarm().
         if (this.warm) this.warm.ended();
-        else this.send({ type: 'close', gen });
+        else this.closeWarm();
       },
-      onEnded: (cb) => this.ended.set(gen, cb),
+      onEnded: (cb) => {
+        if (this.current === handle) this.current.ended = cb;
+      },
     };
   }
 
@@ -149,19 +188,25 @@ export class NativeMic implements CaptureBackend {
     this.deps.stt(m);
   }
 
-  endpoints(): Promise<{ name: string; bluetooth: boolean }[]> {
-    return new Promise((resolve) => {
-      const l = (m: FromMic) => {
-        if (m.type !== 'endpoints') return;
-        this.port.off('message', l);
-        resolve(m.list);
-      };
-      this.port.on('message', l);
-      this.send({ type: 'endpoints' });
-    });
+  endpoints(): Promise<Endpoints> {
+    if (this.stopped) return Promise.resolve([]);
+    if (this.listing) return this.listing.result;
+    let resolve!: (list: Endpoints) => void;
+    const promise = new Promise<Endpoints>((done) => { resolve = done; });
+    const timer = setTimeout(() => this.shutdown('endpoint lookup timed out'), WORKER_TIMEOUT_MS);
+    this.listing = {
+      result: promise,
+      resolve: (list) => {
+        clearTimeout(timer);
+        this.listing = undefined;
+        resolve(list);
+      },
+    };
+    this.send({ type: 'endpoints' });
+    return promise;
   }
 
   stop(): void {
-    void this.worker.terminate();
+    this.shutdown();
   }
 }

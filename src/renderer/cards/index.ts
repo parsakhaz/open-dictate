@@ -175,6 +175,7 @@ export function mountCards(parent: HTMLElement, before: Node): void {
   }
 
   dictate.on('dictate:cards', (v: CardsView) => {
+    if (view.top && view.top.kind !== v.top?.kind) BODIES[view.top.kind]?.dispose?.();
     view = v;
     draw();
     for (const x of EXTRAS) x.update?.(v);

@@ -85,7 +85,6 @@ class Decisions {
   private async decide(session: HubSession, args: unknown, signal: AbortSignal) {
     const a = parseDecide(args);
     const { hub } = this.host;
-    if (this.busy(session.id, 'decide')) return { answered: false, reason: 'busy' };
     const src = await hub.source(session);
     if (signal.aborted) return { answered: false, reason: 'cancelled' };
     const id = hub.newId();
@@ -122,7 +121,6 @@ class Decisions {
   private async approve(session: HubSession, args: unknown, signal: AbortSignal) {
     const a = parseApprove(args);
     const { hub } = this.host;
-    if (this.busy(session.id, 'approve')) return { answered: false, reason: 'busy' };
     const src = await hub.source(session);
     if (signal.aborted) return { answered: false, reason: 'cancelled' };
     const id = hub.newId();
@@ -149,10 +147,6 @@ class Decisions {
     const r = await answer;
     if (!hub.queue.get(id)) this.ended(id);
     return { ...r, card_id: id, ...(a.truncated ? { truncated: true } : {}) };
-  }
-
-  private busy(session: string, kind: Live['kind']): boolean {
-    return this.host.hub.waitingOn(session, kind);
   }
 
   private ended(id: string): void {

@@ -42,9 +42,13 @@ const nav = h('nav.nav');
 const content = h('main.content');
 document.getElementById('root')!.append(h('header.titlebar', {}, h('span.appicon', {}, '●'), h('span', {}, 'dictate')), h('div.shell', {}, nav, content));
 
-async function refresh(next: Promise<State>): Promise<void> {
-  st = await next;
-  render();
+let generation = 0;
+async function refresh(next: Promise<State>, redraw = true): Promise<void> {
+  const request = ++generation;
+  const state = await next;
+  if (request !== generation) return;
+  st = state;
+  if (redraw) render();
 }
 
 const set = (patch: Partial<Settings>) => refresh(dictate.invoke<State>('dictate:set-settings', patch));
@@ -214,15 +218,17 @@ function stopMeters(): void {
 async function startMeter(deviceId: string | null, label: string, el: HTMLElement, applied?: HTMLElement): Promise<void> {
   const gen = meterGen;
   if (document.hidden || st.automation) return;
+  let stream: MediaStream | undefined;
+  let ctx: AudioContext | undefined;
   try {
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: { ...(deviceId ? { deviceId: { exact: deviceId } } : {}), echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
+    stream = await navigator.mediaDevices.getUserMedia({ audio: { ...(deviceId ? { deviceId: { exact: deviceId } } : {}), echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
     // The page changed, or the window was hidden, while the mic was opening.
     if (gen !== meterGen || document.hidden || !el.isConnected) {
       for (const t of stream.getTracks()) t.stop();
       return;
     }
     // 16 kHz like capture, so the meter's automatic gain hears what dictation's would.
-    const ctx = new AudioContext({ sampleRate: 16000 });
+    ctx = new AudioContext({ sampleRate: 16000 });
     const analyser = ctx.createAnalyser();
     analyser.fftSize = 512;
     ctx.createMediaStreamSource(stream).connect(analyser);
@@ -230,6 +236,8 @@ async function startMeter(deviceId: string | null, label: string, el: HTMLElemen
     meters.push({ stream, ctx, analyser, el, label, agc: new Agc(spec), spec, applied });
     if (meters.length === 1) loop();
   } catch {
+    for (const track of stream?.getTracks() ?? []) track.stop();
+    void ctx?.close().catch(() => undefined);
     el.classList.add('unavailable');
   }
 }
@@ -266,7 +274,7 @@ function meterEl(): HTMLElement {
 
 async function action(channel: string, ...args: unknown[]): Promise<void> {
   actionError = '';
-  try { await dictate.invoke(channel, ...args); st = await dictate.invoke<State>('dictate:get-state'); }
+  try { await dictate.invoke(channel, ...args); return await refresh(dictate.invoke<State>('dictate:get-state')); }
   catch (err) { actionError = (err as Error).message; }
   render();
 }
@@ -410,7 +418,7 @@ function licencesStep(): Node[] {
       h('p.muted.small', {}, `Now: about ${size(st.sizes.essentials)}. Gemma (${size(st.sizes.gemma)}) is offered later, only if this computer runs it fast enough. The same list is in Settings → About.`),
     ],
     primaryButton(ready ? 'Continue' : `Download ${size(st.sizes.essentials)}`, async () => {
-      st = await dictate.invoke<State>('dictate:set-settings', { licencesSeen: true });
+      await refresh(dictate.invoke<State>('dictate:set-settings', { licencesSeen: true }), false);
       if (!ready && !busySetup()) startEssentials();
       go('download');
     }),
@@ -590,7 +598,7 @@ function doneStep(): Node[] {
     ],
     primaryButton('Finish', async () => {
       void dictate.invoke('dictate:practice', false);
-      st = await dictate.invoke<State>('dictate:finish-onboarding', welcomeStartAtLogin);
+      await refresh(dictate.invoke<State>('dictate:finish-onboarding', welcomeStartAtLogin), false);
       page = 'general';
       render();
     }),
@@ -818,12 +826,22 @@ function cleanupPage(): Node[] {
   ].filter(Boolean) as Node[];
 }
 
-let vocabTimer: ReturnType<typeof setTimeout> | undefined;
+let pendingVocab: { terms: VocabTerm[]; timer: ReturnType<typeof setTimeout> } | undefined;
+async function flushVocabulary(): Promise<void> {
+  const draft = pendingVocab;
+  if (!draft) return;
+  clearTimeout(draft.timer);
+  const vocabulary = draft.terms.filter((t) => t.term.trim());
+  await refresh(dictate.invoke<State>('dictate:set-settings', { vocabulary }), false);
+  if (pendingVocab === draft) pendingVocab = undefined;
+}
+
 function vocabulary(): Node[] {
-  const terms: VocabTerm[] = st.settings.vocabulary.map((t) => ({ term: t.term, aliases: [...(t.aliases ?? [])] }));
+  // A state update can redraw this page between blur and the debounced save.
+  const terms: VocabTerm[] = pendingVocab?.terms ?? st.settings.vocabulary.map((t) => ({ term: t.term, aliases: [...(t.aliases ?? [])] }));
   const save = () => {
-    clearTimeout(vocabTimer);
-    vocabTimer = setTimeout(() => void dictate.invoke('dictate:set-settings', { vocabulary: terms.filter((t) => t.term.trim()) }).then((s) => (st = s as State)), 500);
+    clearTimeout(pendingVocab?.timer);
+    pendingVocab = { terms, timer: setTimeout(flushVocabulary, 500) };
   };
   const filter = h('input.textbox', { placeholder: 'Filter terms', oninput: () => draw() });
   const body = h('div.vocab');
@@ -884,7 +902,11 @@ function vocabulary(): Node[] {
 function suggestedTerms(): Node[] {
   const pending = st.settings.vocabularyPending;
   if (!pending.length) return [];
-  const decide = (term: string, approve: boolean) => refresh(dictate.invoke<State>('dictate:agents-vocab', { term, approve }));
+  const decide = async (term: string, approve: boolean) => {
+    // Approval adds to the saved list. Commit a pending full-list edit first.
+    if (approve) await flushVocabulary();
+    await refresh(dictate.invoke<State>('dictate:agents-vocab', { term, approve }));
+  };
   return [
     h('h2', {}, `Suggested by agents (${pending.length})`),
     ...pending.map((t) =>
@@ -1015,7 +1037,9 @@ function advanced(): Node[] {
 function render(): void {
   // State can change while an uncommitted path or number draft is being edited.
   // Keep that control (and its caret/selection) alive until focus leaves the editor or the page changes.
-  if (page === renderedPage && (pointerActive || (page === 'advanced' && document.activeElement?.matches('input.textbox')) || document.querySelector('.slider:active'))) {
+  const editing = (page === 'vocabulary' && document.activeElement?.tagName === 'INPUT') ||
+    (page === 'advanced' && document.activeElement?.matches('input.textbox'));
+  if (page === renderedPage && (pointerActive || editing || document.querySelector('.slider:active'))) {
     renderPending = true;
     updateSetupProgress();
     return;
@@ -1047,9 +1071,8 @@ function render(): void {
 }
 
 dictate.on('dictate:state', (s: State) => {
+  generation++;
   st = s;
-  // Vocabulary has its own debounced save; leave its local terms alive while typing.
-  if (page === 'vocabulary' && document.activeElement?.tagName === 'INPUT') return;
   render();
 });
 dictate.on('dictate:setup-progress', (setup: State['setup']) => {
@@ -1097,8 +1120,8 @@ document.addEventListener('visibilitychange', () => {
   else render();
 });
 
-void dictate.invoke<State>('dictate:get-state').then(async (s) => {
-  st = s;
+void refresh(dictate.invoke<State>('dictate:get-state'), false).then(async () => {
+  const s = st;
   welcomeStartAtLogin = s.settings.startAtLogin;
   if (!s.settings.onboarded) {
     page = 'start';

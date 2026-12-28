@@ -100,11 +100,13 @@ export function lineReader(onMessage: (m: unknown) => void, max = MAX_LINE, tooL
         tooLong?.({ head: line.slice(0, ENDS), tail: line.slice(-ENDS), length: line.length });
         continue;
       }
+      let message: unknown;
       try {
-        onMessage(JSON.parse(line));
+        message = JSON.parse(line);
       } catch {
-        // not JSON: ignored
+        continue;
       }
+      onMessage(message);
     }
     if (buf.length > max || (skipping && buf)) {
       skipping ??= { head: buf.trimStart().slice(0, ENDS), tail: '', length: 0 };

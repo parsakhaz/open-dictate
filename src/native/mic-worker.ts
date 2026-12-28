@@ -125,16 +125,16 @@ function close(): void {
 function doOpen(label: string | null, keyDown: number): void {
   const a = now();
   try {
+    let warm = !!stream;
     if (stream && !fakeFile && label === null) {
-      // The default endpoint may have changed since the warm stream opened.
       const d = wasapi.defaultEndpoint();
-      const same = d.id === stream.key;
+      warm = d.id === stream.key;
       wasapi.releaseEndpoint(d);
-      if (!same) close();
-    } else if (stream && label !== null && !sameMicName(stream.label, label)) close();
-    const warm = !!stream;
-    if (!stream) {
-      stream = openEndpoint(label);
+    } else if (stream && label !== null) warm = sameMicName(stream.label, label);
+    if (!stream || !warm) {
+      const next = openEndpoint(label);
+      close();
+      stream = next;
       gen++;
       resampler = new Resampler(stream.rate);
     }
@@ -144,7 +144,7 @@ function doOpen(label: string | null, keyDown: number): void {
     post({ type: 'opened', gen, label: stream.label, bluetooth: stream.bluetooth, warm, openMs: Math.round(now() - a) });
     if (!pumping) setImmediate(pump);
   } catch (err) {
-    close();
+    if (!forwarding) close();
     post({ type: 'open-failed', message: (err as Error).message });
   }
 }
@@ -186,6 +186,7 @@ function apply(m: ToMic): void {
         for (const e of list) wasapi.releaseEndpoint(e);
       } catch (err) {
         post({ type: 'error', message: (err as Error).message });
+        post({ type: 'endpoints', list: [] });
       }
       return;
     }

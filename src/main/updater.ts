@@ -17,6 +17,7 @@ export interface UpdateState {
 
 /** The parts of electron-updater this uses. */
 export interface UpdateEngine {
+  setInstallOnQuit(on: boolean): void;
   check(): Promise<void>;
   /** Quits, installs silently and relaunches (to the tray). */
   install(): void;
@@ -46,6 +47,7 @@ export interface UpdaterDeps {
 
 export class Updater {
   state: UpdateState;
+  private generation?: symbol;
   private checkTimer: unknown;
   private installTimer: unknown;
   private lastCheckAt: number | null = null;
@@ -60,15 +62,20 @@ export class Updater {
     this.state = { status: d.mode === 'off' ? 'off' : d.enabled() ? 'idle' : 'disabled', mode: d.mode };
     const e = d.engine;
     if (d.mode !== 'install' || !e) return;
-    e.on('available', (version) => this.set({ status: 'downloading', version, percent: 0 }));
-    e.on('none', () => this.set({ status: 'up-to-date' }));
-    e.on('progress', (percent) => this.set({ status: 'downloading', percent: Math.round(percent) }));
+    e.setInstallOnQuit(d.enabled());
+    // Only a scheduled check or an explicit Check now can start accepting events.
+    const active = () => this.generation !== undefined && (this.state.status === 'checking' || this.state.status === 'downloading');
+    e.on('available', (version) => active() && this.set({ status: 'downloading', version, percent: 0 }));
+    e.on('none', () => active() && this.set({ status: 'up-to-date' }));
+    e.on('progress', (percent) => active() && this.set({ status: 'downloading', percent: Math.round(percent) }));
     e.on('downloaded', (version) => {
+      if (!active()) return;
       this.set({ status: 'ready', version });
-      this.d.log('info', `update ${version} downloaded; installs on quit or after 10 idle minutes`);
+      this.d.log('info', `update ${version} downloaded`);
       this.armInstall();
     });
     e.on('error', (message) => {
+      if (!active()) return;
       this.set({ status: 'error', message });
       this.d.log('warn', `update check failed: ${message}`);
     });
@@ -92,10 +99,12 @@ export class Updater {
   /** The setting changed. */
   setEnabled(on: boolean): void {
     if (this.d.mode === 'off') return;
+    this.d.engine?.setInstallOnQuit(on);
     if (!on) {
+      this.generation = undefined;
       this.clearTimer(this.checkTimer);
       this.clearTimer(this.installTimer);
-      if (this.state.status !== 'ready') this.set({ status: 'disabled' });
+      this.set({ status: 'disabled' });
       return;
     }
     if (this.state.status === 'disabled') this.set({ status: 'idle' });
@@ -104,20 +113,25 @@ export class Updater {
 
   async check(): Promise<void> {
     if (this.d.mode === 'off' || this.state.status === 'checking' || this.state.status === 'downloading' || this.state.status === 'ready') return;
+    const generation = Symbol();
+    this.generation = generation;
     this.lastCheckAt = this.now();
     this.set({ status: 'checking', checkedAt: new Date(this.now()).toISOString() });
     try {
       if (this.d.mode === 'install' && this.d.engine) {
         await this.d.engine.check();
+        if (generation !== this.generation) return;
         // The engine's events set the outcome; a check that raised none found nothing.
         if ((this.state.status as UpdateState['status']) === 'checking') this.set({ status: 'up-to-date' });
         return;
       }
       const latest = await this.d.latestRelease?.();
+      if (generation !== this.generation) return;
       const version = latest && versionFromTag(latest.tag);
       if (latest && version && isNewer(version, this.d.currentVersion)) this.set({ status: 'available', version, url: latest.url });
       else this.set({ status: 'up-to-date' });
     } catch (err) {
+      if (generation !== this.generation) return;
       this.set({ status: 'error', message: (err as Error).message });
       this.d.log('warn', `update check failed: ${(err as Error).message}`);
     }
@@ -135,6 +149,7 @@ export class Updater {
     // Busy: whatever is running calls activity() when it ends.
     if (wait === null) return;
     this.installTimer = this.setTimer(() => {
+      if (!this.d.enabled() || this.state.status !== 'ready') return;
       // Something may have started since the timer was armed.
       if (installWaitMs(this.d.busy(), this.d.lastActivityAt(), this.now()) === 0) {
         this.d.log('info', `installing update ${this.state.version} after 10 idle minutes`);

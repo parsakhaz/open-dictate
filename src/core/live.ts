@@ -132,7 +132,7 @@ export class LiveCleanup {
 
   constructor(private readonly run: PieceRunner) {}
 
-  private contextBefore(job: Job | null): Turn[] {
+  private contextBefore(job: Job): Turn[] {
     const out: Turn[] = [];
     for (const j of this.jobs) {
       if (j === job) break;
@@ -183,23 +183,29 @@ export class LiveCleanup {
   async finish(final: string): Promise<{ text: string; steps: StepResult[]; early: number; redone: number }> {
     const { signal } = this.release;
     if (signal.aborted) throw new Error('cancelled');
-    let keptEnd = 0;
     let mismatch = false;
     for (const j of this.jobs) {
       if (j.dropped) continue;
       if (mismatch || final.slice(j.span.start, j.span.end) !== j.span.raw) {
         mismatch = true;
         this.drop(j);
-      } else keptEnd = j.span.end;
+      }
     }
     await this.queue;
     if (signal.aborted) throw new Error('cancelled');
-    const kept = this.jobs.filter((j) => !j.dropped && j.done);
-    const pieces = kept.map((j) => j.done!.text.trim());
-    const steps = kept.flatMap((j) => j.done!.steps);
+    const kept: PieceResult[] = [];
+    let keptEnd = 0;
+    for (const j of this.jobs) {
+      if (j.dropped) continue;
+      if (!j.done || final.slice(keptEnd, j.span.start).trim()) break;
+      kept.push(j.done);
+      keptEnd = j.span.end;
+    }
+    const pieces = kept.map((r) => r.text.trim());
+    const steps = kept.flatMap((r) => r.steps);
     const rest = final.slice(keptEnd).trim();
     if (rest) {
-      const r = await this.run(rest, this.contextBefore(null), signal, RELEASE_STEP_MS);
+      const r = await this.run(rest, kept.flatMap((r) => r.turns), signal, RELEASE_STEP_MS);
       if (signal.aborted) throw new Error('cancelled');
       pieces.push(r.text.trim());
       steps.push(...r.steps);

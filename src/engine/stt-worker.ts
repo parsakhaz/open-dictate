@@ -13,6 +13,7 @@ export type SttToMain =
   | { type: 'probed'; sherpa: boolean }
   | { type: 'ready'; loadMs: number }
   | { type: 'error'; message: string }
+  | { type: 'failed'; id: number; message: string }
   | { type: 'partial'; id: number; text: string }
   | { type: 'cancelled'; id: number; audioMs: number }
   | { type: 'final'; id: number; text: string; flushMs: number; audioMs: number };
@@ -74,7 +75,10 @@ parentPort.on('message', (ev) => {
       try {
         onAudio(e.data as AudioToStt);
       } catch (err) {
-        send({ type: 'error', message: (err as Error).message });
+        const id = current;
+        current = -1;
+        stt?.cancel();
+        send({ type: 'failed', id, message: (err as Error).message });
       }
     });
     port.start();

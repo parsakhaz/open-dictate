@@ -42,8 +42,32 @@ function setup() {
     const id = hub.queue.view(Date.now()).top!.id;
     return { result, say: (words: string) => hub.reply(id, words, words), open: () => hub.waiting(id) };
   };
-  return { raise };
+  return { hub, raise };
 }
+
+it('reserves each kind during tab lookup and saves only the admitted questions', async () => {
+  const { hub } = setup();
+  const ac = new AbortController();
+  const plan = { title: 'Review the plan' };
+  const choice = { title: 'Pick a day', questions: [{ header: 'Day', question: 'Which day?', options: [{ label: 'Monday' }, { label: 'Friday' }] }] };
+  const pending = [
+    hub.call(session, 'approve', plan, ac.signal),
+    hub.call(session, 'approve', { title: 'Other plan' }, ac.signal),
+    hub.call(session, 'decide', choice, ac.signal),
+    hub.call(session, 'decide', { ...choice, title: 'Other day' }, ac.signal),
+  ];
+  await settle();
+  const calls = hub.saved().calls;
+  ac.abort();
+  const results = await Promise.all(pending);
+  expect(results[1]).toEqual({ answered: false, reason: 'busy' });
+  expect(results[3]).toEqual({ answered: false, reason: 'busy' });
+  expect(calls).toHaveLength(2);
+  expect(calls).toEqual(expect.arrayContaining([
+    expect.objectContaining({ tool: 'approve', args: plan }),
+    expect.objectContaining({ tool: 'decide', args: choice }),
+  ]));
+});
 
 describe('an approval card', () => {
   it('stays open on a lone "um" or "so" and asks again, then takes the yes', async () => {
