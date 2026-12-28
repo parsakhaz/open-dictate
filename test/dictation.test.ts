@@ -187,11 +187,15 @@ it('ends a hold whose release was lost during sleep without pasting on wake', as
   await vi.waitFor(() => expect(pill().at(-1)?.kind).toBe('listening'));
   powerMonitor.emit('resume');
   expect(told('dictate:capture-stop')).toEqual([id]);
+  press();
+  expect(recording()).toBe(id + 1);
+  await vi.waitFor(() => expect(pill().at(-1)?.kind).toBe('listening'));
   recognizer.emit('message', { type: 'final', id, text: 'Before sleep', audioMs: 500, flushMs: 1 });
   await vi.waitFor(() => expect(history()[0]).toBe('Before sleep'));
   expect(t.pasted).toEqual([]);
-  press();
-  expect(recording()).toBe(id + 1);
+  expect(pill().at(-1)?.kind).toBe('listening');
+  release();
+  recognizer.emit('message', { type: 'final', id: id + 1, text: '', audioMs: 200, flushMs: 1 });
 });
 
 it('ignores a late ready message from a replaced recognizer', () => {

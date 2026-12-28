@@ -132,6 +132,17 @@ describe('tap', () => {
 });
 
 describe('double-tap: toggle', () => {
+  it('lets another complete hotkey take over between taps of a combo', () => {
+    const { actions, down, up } = machine({ ...DEFAULTS, hotkeys: [{ keys: [VK.RCtrl] }, { keys: ['ctrl', VK.Space] }] });
+    down(VK.LCtrl, 0);
+    down(VK.Space, 20);
+    up(VK.Space, 60);
+    up(VK.LCtrl, 80);
+    down(VK.RCtrl, 150);
+    up(VK.RCtrl, 750);
+    expect(actions).toEqual([start, { type: 'cancel', reason: 'tap' }, start, ptt, stop]);
+  });
+
   it('allows the modifier to be released between taps of a combo', () => {
     const { actions, down, up } = machine({ ...DEFAULTS, hotkeys: [{ keys: ['ctrl', VK.Space] }] });
     for (const t of [0, 200]) {

@@ -62,7 +62,10 @@ export class PasteSink implements OutputSink {
   }
 
   deliver(text: string, mode: OutputMode, opts: DeliverOptions = {}): Promise<Delivery> {
-    const run = this.queue.then(() => this.run(text, mode, !!opts.enter));
+    if (!text.trim()) return Promise.resolve({ pasted: false, copied: false });
+    // A previous delivery may still be waiting to restore the clipboard.
+    const fg = mode === 'clipboard' ? undefined : this.deps.target.foreground();
+    const run = this.queue.then(() => this.run(text, mode, !!opts.enter, fg));
     this.queue = run.catch(() => undefined);
     return run;
   }
@@ -82,17 +85,19 @@ export class PasteSink implements OutputSink {
     return { pasted: typed, copied: false, confirmed: typed, reason: typed ? `typed (${why})` : `${why}, and typing was blocked`, ...(enter ? { entered: typed } : {}) };
   }
 
-  private async run(text: string, mode: OutputMode, enter: boolean): Promise<Delivery> {
-    if (!text.trim()) return { pasted: false, copied: false };
-    if (mode === 'clipboard') {
+  private async run(text: string, mode: OutputMode, enter: boolean, fg: number | undefined): Promise<Delivery> {
+    if (fg === undefined) {
       const copied = await this.copy(text);
       return { pasted: false, copied, reason: copied ? undefined : 'clipboard busy' };
     }
-    const fg = this.deps.target.foreground();
+    const before = this.deps.clipboard.version();
     const canSend = () => !this.deps.modifiersDown() && this.deps.target.foreground() === fg;
     for (let i = 0; i < 40 && this.deps.modifiersDown(); i++) await this.sleep(25);
-    const blocked = !canSend();
+    const moved = this.deps.target.foreground() !== fg;
+    if (moved && mode === 'paste') return { pasted: false, copied: false, reason: 'focus changed' };
+    const blocked = moved || this.deps.modifiersDown();
     if (blocked || this.deps.target.noTextField(fg)) {
+      if (mode === 'paste' && this.deps.clipboard.version() !== before) return { pasted: false, copied: false, reason: 'clipboard changed' };
       const copied = await this.copy(text);
       return { pasted: false, copied, reason: blocked ? 'focus or modifiers changed' : 'no text field in focus' };
     }
@@ -100,7 +105,6 @@ export class PasteSink implements OutputSink {
     let saved: unknown;
     if (mode === 'paste') {
       try {
-        const before = this.deps.clipboard.version();
         saved = await this.deps.clipboard.snapshot();
         if (this.deps.clipboard.version() !== before) throw new Error('clipboard changed during snapshot');
       } catch (err) {

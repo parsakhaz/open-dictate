@@ -3,12 +3,13 @@ import { HistoryStore } from '../src/core/history';
 import { type ClipboardPort, PasteSink } from '../src/main/paste';
 import { finishDictation, type OutputSink, withTrailingSpace } from '../src/main/pipeline';
 
-function setup(opts: { snapshotFails?: boolean; writeFails?: boolean; caret?: boolean | (() => boolean | undefined); noTextField?: boolean; sent?: number; focusLostAfter?: string; held?: boolean } = {}) {
+function setup(opts: { snapshotFails?: boolean; writeFails?: boolean; caret?: boolean | (() => boolean | undefined); noTextField?: boolean; sent?: number; focusLostAfter?: string; held?: boolean; copyDuringWait?: string } = {}) {
   let board = 'OLD';
+  let version = 0;
   const calls: string[] = [];
   const writes: string[] = [];
   const clipboard: ClipboardPort = {
-    version: () => undefined,
+    version: () => version,
     snapshot: async () => {
       calls.push('snapshot');
       if (opts.snapshotFails) throw new Error('clipboard busy');
@@ -45,7 +46,13 @@ function setup(opts: { snapshotFails?: boolean; writeFails?: boolean; caret?: bo
     target: { foreground: () => opts.focusLostAfter && calls.includes(opts.focusLostAfter) ? 99 : 42, noTextField: () => !!opts.noTextField, hasCaret: () => (typeof opts.caret === 'function' ? opts.caret() : opts.caret ?? true) },
     modifiersDown: () => !!opts.held,
     log: () => undefined,
-    sleep: async (ms) => void (vi.isFakeTimers() && vi.advanceTimersByTime(ms)),
+    sleep: async (ms) => {
+      if (opts.copyDuringWait) {
+        board = opts.copyDuringWait;
+        version++;
+      }
+      if (vi.isFakeTimers()) vi.advanceTimersByTime(ms);
+    },
   });
   return { sink, calls, writes, board: () => board };
 }
@@ -62,6 +69,23 @@ describe('PasteSink', () => {
     const t = setup({ held: true });
     expect(await t.sink.deliver('hello', 'paste')).toMatchObject({ pasted: false, copied: true });
     expect(t.board()).toBe('hello');
+  });
+
+  it('keeps a newer copy made while a modifier was held', async () => {
+    const t = setup({ held: true, copyDuringWait: 'NEW' });
+    expect(await t.sink.deliver('hello', 'paste')).toMatchObject({ pasted: false, copied: false });
+    expect(t.board()).toBe('NEW');
+    expect(t.calls).toEqual([]);
+  });
+
+  it('keeps a queued delivery from sending text or Enter to a newly focused app', async () => {
+    const t = setup({ focusLostAfter: 'ctrl+v' });
+    const first = t.sink.deliver('one', 'paste');
+    const second = t.sink.deliver('two', 'paste', { enter: true });
+    expect(await first).toMatchObject({ pasted: true });
+    expect(await second).toMatchObject({ pasted: false, copied: false });
+    expect(t.board()).toBe('OLD');
+    expect(t.calls).not.toContain('enter');
   });
 
   it('does not paste or type into a different app after waiting for the clipboard', async () => {

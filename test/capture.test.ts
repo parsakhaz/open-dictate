@@ -92,6 +92,49 @@ it('releases failed browser audio contexts and retries worklet loading', async (
   }
 });
 
+it('stops a mic that cannot connect and recovers from a closed audio context on the next press', async () => {
+  vi.resetModules();
+  const send = vi.fn();
+  const tracks: { stop: ReturnType<typeof vi.fn> }[] = [];
+  const getUserMedia = async () => {
+    const track = { stop: vi.fn(), addEventListener() {} };
+    tracks.push(track);
+    return { getTracks: () => [track], getAudioTracks: () => [track] };
+  };
+  vi.stubGlobal('window', { addEventListener() {}, dictate: { send } });
+  vi.stubGlobal('location', { pathname: '/pill.html' });
+  vi.stubGlobal('navigator', { mediaDevices: { getUserMedia } });
+  vi.stubGlobal('AudioWorkletNode', class {
+    port = { postMessage() {} };
+    connect() { return this; }
+  });
+  vi.stubGlobal('AudioContext', class {
+    state = 'suspended';
+    audioWorklet = { addModule: async () => undefined };
+    createGain() { return { gain: {} }; }
+    createMediaStreamSource() {
+      if (tracks.length === 1) throw new Error('no audio track');
+      return { connect() {}, disconnect() {} };
+    }
+    async suspend() {}
+    async resume() {
+      if (tracks.length === 2) this.state = 'closed';
+      if (this.state === 'closed') throw new Error('context closed');
+    }
+  });
+  try {
+    const capture = await import('../src/renderer/capture');
+    await capture.start(1, 'preferred', FLAT);
+    expect.soft(tracks[0].stop).toHaveBeenCalledOnce();
+    expect(tracks[1].stop).toHaveBeenCalledOnce();
+    await capture.start(2, null, FLAT);
+    expect(send).toHaveBeenCalledWith('dictate:capture-started', expect.objectContaining({ id: 2 }));
+    await capture.cancel(2);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
 describe('CaptureController', () => {
   it('reports an audio graph setup failure and accepts another recording', async () => {
     const h = harness();

@@ -35,7 +35,7 @@ let fakeBuffer: Promise<AudioBuffer> | null = null;
 let fakeT0: number | undefined;
 
 export function prepare(): Promise<void> {
-  if (!ready) {
+  if (!ready || ctx?.state === 'closed') {
     ready = (async () => {
       ctx = new AudioContext({ sampleRate: 16000, latencyHint: 'interactive' });
       await ctx.audioWorklet.addModule('./worklet.js');
@@ -63,15 +63,21 @@ interface BrowserStream extends MicStream {
 async function openMic(deviceId: string | null): Promise<BrowserStream> {
   const audio = { channelCount: 1, echoCancellation: false, noiseSuppression: false, autoGainControl: false };
   const stream = await navigator.mediaDevices.getUserMedia({ audio: deviceId ? { ...audio, deviceId: { exact: deviceId } } : audio });
-  const track = stream.getAudioTracks()[0];
-  return {
-    label: track?.label ?? '',
-    source: ctx!.createMediaStreamSource(stream),
-    stop: () => {
-      for (const t of stream.getTracks()) t.stop();
-    },
-    onEnded: (cb) => track?.addEventListener('ended', cb),
+  const stop = () => {
+    for (const t of stream.getTracks()) t.stop();
   };
+  try {
+    const track = stream.getAudioTracks()[0];
+    return {
+      label: track?.label ?? '',
+      source: ctx!.createMediaStreamSource(stream),
+      stop,
+      onEnded: (cb) => track?.addEventListener('ended', cb),
+    };
+  } catch (err) {
+    stop();
+    throw err;
+  }
 }
 
 /** QA: DICTATE_FAKE_MIC plays a WAV through the real capture path instead of opening the mic. */

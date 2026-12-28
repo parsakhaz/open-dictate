@@ -288,18 +288,21 @@ export class HotkeyMachine {
         }
         return;
       }
-      case 'tapped':
+      case 'tapped': {
         if (bindingMatches(hotkey, this.downKeys)) {
           this.state = 'press2';
           this.pressedAt = t;
           this.armHold();
           return;
         }
-        // A combo's second tap can start with just one of its keys.
-        if (inBinding(hotkey, code)) return;
+        // Wait for the rest of the combo unless this press already completes another binding.
+        const { hotkeys, routes, shortcuts } = this.bindings;
+        const others = [picker, toggle, ...hotkeys, ...Object.values(routes ?? {}), ...Object.values(shortcuts ?? {})];
+        if (inBinding(hotkey, code) && !others.some((b) => bindingMatches(b, this.downKeys))) return;
         this.end({ type: 'cancel', reason: 'tap' });
         this.down2(code, t);
         return;
+      }
       case 'press1':
       case 'press2':
         if (inBinding(hotkey, code)) return; // the rest of a combo hotkey going down

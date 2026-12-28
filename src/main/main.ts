@@ -524,7 +524,7 @@ function keepOnly(s: Session, raw: string, why: string, say: { kind: string; mes
   if (said) {
     history.add({ id: newId(), at: new Date().toISOString(), raw: said, text: said });
     saveHistory.save();
-    pillSend('dictate:pill', say);
+    if (!rec?.shown) pillSend('dictate:pill', say);
     pushState();
     rebuildTrayMenu();
   }
