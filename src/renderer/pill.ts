@@ -231,6 +231,7 @@ dictate.on('dictate:partial', (t: string) => {
 
 dictate.on('dictate:reset-partial', () => {
   partial = '';
+  if (recording(state.kind) || working(state.kind)) render();
 });
 
 dictate.on('dictate:sound', (cue: Cue) => play(cue));

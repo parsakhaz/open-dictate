@@ -66,6 +66,17 @@ function runner(opts: { fail?: string; delay?: number } = {}) {
 const sent = (raw: string, start: number) => ({ raw, start, end: start + raw.length });
 
 describe('LiveCleanup', () => {
+  it('retries a rejected sentence and the entire tail with only the completed prefix as context', async () => {
+    const { run, calls } = runner();
+    const l = new LiveCleanup(async (raw, ...args) => {
+      if (raw === 'Two.') throw new Error('runner stopped');
+      return run(raw, ...args);
+    });
+    l.committed([sent('One.', 0), sent('Two.', 5), sent('Three.', 10)]);
+    expect(await l.finish('One. Two. Three. Four')).toMatchObject({ text: '<One.> <Two. Three. Four>', early: 1 });
+    expect(calls.at(-1)?.context.map((t) => t.input)).toEqual(['One.']);
+  });
+
   it('aborts the last cleanup request when Esc is pressed after release', async () => {
     let aborted = false;
     const l = new LiveCleanup(async (raw, _context, signal) => {

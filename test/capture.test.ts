@@ -64,7 +64,7 @@ function harness(opts: { openDelay?: number; failOpen?: (deviceId: string | null
     error: (id, msg) => events.push(`error:${id}:${msg}`),
     lost: (id) => events.push(`lost:${id}`),
     failed: (id) => events.push(`failed:${id}`),
-    silent: () => undefined,
+    silent: (_id, quiet) => events.push(`silent:${quiet}`),
     level: () => undefined,
     gain: (id, label, db) => events.push(`gain:${id}:${label}:${Math.round(db)}`),
   };
@@ -136,6 +136,18 @@ it('stops a mic that cannot connect and recovers from a closed audio context on 
 });
 
 describe('CaptureController', () => {
+  it('warns after two seconds of silence with 10 ms native packets', async () => {
+    const { ctrl, events, audio } = harness();
+    await ctrl.start(1, null, FLAT);
+    for (let i = 0; i < 196; i++) audio(0, 160);
+    await tick();
+    expect(events).not.toContain('silent:true');
+    for (let i = 0; i < 4; i++) audio(0, 160);
+    await tick();
+    expect(events).toContain('silent:true');
+    await ctrl.stop(1);
+  });
+
   it('reports an audio graph setup failure and accepts another recording', async () => {
     const h = harness();
     const prepare = h.backend.prepare;

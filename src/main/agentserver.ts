@@ -26,6 +26,7 @@ export interface AgentHandlers {
 
 export class AgentServer {
   private server: net.Server | undefined;
+  private readonly sockets = new Set<net.Socket>();
   private token = '';
   private nextSession = 1;
   readonly sessions = new Map<string, AgentSession>();
@@ -68,6 +69,7 @@ export class AgentServer {
 
   stop(): void {
     this.server?.close();
+    for (const socket of this.sockets) socket.destroy();
     this.server = undefined;
     // Bridges that read the file after this say Dictate isn't running, rather than trying a dead channel.
     try {
@@ -79,6 +81,7 @@ export class AgentServer {
   }
 
   private accept(socket: net.Socket): void {
+    this.sockets.add(socket);
     let session: AgentSession | null = null;
     const calls = new Map<number, AbortController>();
     const write = (m: AppToBridge) => {
@@ -135,6 +138,7 @@ export class AgentServer {
       }),
     );
     const close = () => {
+      this.sockets.delete(socket);
       clearTimeout(helloTimer);
       for (const ac of calls.values()) ac.abort();
       calls.clear();

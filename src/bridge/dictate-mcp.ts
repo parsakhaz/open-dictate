@@ -43,8 +43,7 @@ interface Link {
 }
 let link: Link | null = null;
 let nextCall = 1;
-/** MCP request id → channel call id, for cancellation. */
-const inFlight = new Map<Id, number>();
+const inFlight = new Map<Id, () => void>();
 
 function channelInfo(): ChannelInfo | null {
   const file = process.env.DICTATE_AGENT_CHANNEL || path.join(__dirname, CHANNEL_FILE);
@@ -93,23 +92,26 @@ function connect(): Link | null {
 async function callApp(rpcId: Id, tool: string, args: unknown): Promise<AppToBridge> {
   const l = connect();
   if (!l) return { t: 'result', id: 0, error: NOT_RUNNING };
-  try {
-    await l.ready;
-  } catch (e) {
-    return { t: 'result', id: 0, error: (e as Error).message };
-  }
   const id = nextCall++;
   const call = frame({ t: 'call', id, tool, args: args ?? {} });
-  // The frame's newline isn't part of the line the app reads.
   if (call.length - 1 > MAX_LINE) return { t: 'result', id, error: tooBig('This call', call.length) };
-  inFlight.set(rpcId, id);
   return new Promise((resolve) => {
-    l.calls.set(id, (m) => {
+    const finish = (m: AppToBridge) => {
       l.calls.delete(id);
       inFlight.delete(rpcId);
       resolve(m);
+    };
+    const cancel = () => finish({ t: 'result', id, result: { answered: false, reason: 'cancelled' } });
+    inFlight.set(rpcId, cancel);
+    l.ready.then(() => {
+      if (inFlight.get(rpcId) !== cancel) return;
+      if (l.socket.destroyed) return finish({ t: 'result', id, error: NOT_RUNNING });
+      inFlight.set(rpcId, () => l.socket.write(frame({ t: 'cancel', id })));
+      l.calls.set(id, finish);
+      l.socket.write(call);
+    }, (err: Error) => {
+      if (inFlight.get(rpcId) === cancel) finish({ t: 'result', id, error: err.message });
     });
-    l.socket.write(call);
   });
 }
 
@@ -155,8 +157,7 @@ function refuseLong(line: LongLine): void {
 async function handle(m: Rpc): Promise<void> {
   const { id, method } = m;
   if (method === 'notifications/cancelled') {
-    const call = inFlight.get(m.params?.requestId as Id);
-    if (call !== undefined) link?.socket.write(frame({ t: 'cancel', id: call }));
+    inFlight.get(m.params?.requestId as Id)?.();
     return;
   }
   if (id === undefined || id === null) return;

@@ -24,10 +24,15 @@ export class CaptureRouter {
   }
 
   start(id: number, deviceId: string | null, gain: GainSpec): void {
-    this.request.set(id, { deviceId, gain });
     const n = this.native();
+    if (n) this.request.set(id, { deviceId, gain });
     this.path.set(id, n ? 'native' : 'browser');
     (n ?? this.browser).start(id, deviceId, gain);
+  }
+
+  /** Once open, a failed device switch leaves the original stream in charge. */
+  nativeStarted(id: number): void {
+    this.request.delete(id);
   }
 
   /** Native capture could not open recording `id`'s mic: the browser path takes it over. False if it was not native. */
@@ -35,6 +40,7 @@ export class CaptureRouter {
     const req = this.request.get(id);
     if (this.path.get(id) !== 'native' || !req) return false;
     this.log('warn', `capture ${id}: native capture failed (${message}); using the browser path`);
+    this.request.delete(id);
     this.path.set(id, 'browser');
     this.browser.start(id, req.deviceId, req.gain);
     return true;

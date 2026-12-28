@@ -106,7 +106,10 @@ export class PaneLink {
         if (!e) return;
         if (e.panelId) {
           const had = this.names.get(e.panelId);
-          this.names.set(e.panelId, { paneId: e.paneId, paneName: e.paneName, repoName: had?.paneId === e.paneId ? had.repoName : undefined, panelTitle: e.panelTitle, agentType: e.agentType });
+          const names: TabNames = { paneId: e.paneId, paneName: e.paneName, panelTitle: e.panelTitle, agentType: e.agentType };
+          // A completed lookup can legitimately have no repository.
+          if (had?.paneId === e.paneId && 'repoName' in had) names.repoName = had.repoName;
+          this.names.set(e.panelId, names);
         }
         this.opts.onEvent(e);
       }),
@@ -156,7 +159,7 @@ export class PaneLink {
   async tabNames(paneId: string, panelId: string): Promise<TabNames | null> {
     // Names are kept current only by a running watch's events; without one, ask runpane each time.
     const known = this.watch ? this.names.get(panelId) : undefined;
-    if (known && known.paneId === paneId && known.repoName) return known;
+    if (known && known.paneId === paneId && 'repoName' in known) return known;
     const watch = this.watch;
     try {
       const panes = await this.run<{ panes: { id: string; name: string; repoName?: string }[] }>(['panes', 'list']);

@@ -67,6 +67,7 @@ export interface BodyContext {
 }
 
 export interface CardBody {
+  dispose?(): void;
   /** The card's body: title, message and whatever the kind adds, in order. */
   parts(c: CardDto, ctx: BodyContext): HTMLElement[];
 }

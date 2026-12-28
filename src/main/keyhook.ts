@@ -55,17 +55,19 @@ export class KeyHook {
     this.port = port1;
     const w = new Worker(this.script, { workerData: { port: port2 }, transferList: [port2] });
     this.worker = w;
+    let readyAt: number | undefined;
     w.on('message', (m: FromHook) => {
+      if (this.worker !== w) return;
       if (m.type === 'ready') {
         this.tid = m.tid;
-        this.restarts = 0;
+        readyAt = performance.now();
         this.log('info', `keyboard hook ready on thread ${m.tid}`);
         // Re-apply config after a restart.
         for (const c of this.last) this.send(c, false);
       } else if (m.type === 'error') this.log('error', `keyboard hook: ${m.message}`);
       this.onEvent(m);
     });
-    w.on('error', (err) => this.log('error', `keyboard hook worker: ${err.message}`));
+    w.on('error', (err) => { if (this.worker === w) this.log('error', `keyboard hook worker: ${err.message}`); });
     w.on('exit', (code) => {
       if (this.worker !== w) return;
       this.worker = undefined;
@@ -73,6 +75,7 @@ export class KeyHook {
       this.port = undefined;
       this.tid = 0;
       if (this.stopping) return;
+      if (readyAt !== undefined && performance.now() - readyAt >= 30_000) this.restarts = 0;
       const delay = Math.min(10_000, 500 * 2 ** this.restarts++);
       this.log('warn', `keyboard hook exited (${code}); restarting in ${delay} ms`);
       this.restartTimer = setTimeout(() => !this.stopping && this.start(), delay);
@@ -94,6 +97,7 @@ export class KeyHook {
     this.portable?.stop();
     this.portable = undefined;
     if (this.tid) postThreadMessage(this.tid, WM_QUIT);
+    this.tid = 0;
     const w = this.worker;
     this.worker = undefined;
     this.port?.close();

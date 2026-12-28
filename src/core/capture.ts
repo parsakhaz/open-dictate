@@ -225,7 +225,7 @@ export class CaptureController {
     }
     this.events.level(m.rms, m.peak);
     s.gainDb = m.gainDb;
-    const silent = s.silence.push(m.rms, (512 / 16000) * 1000);
+    const silent = s.silence.push(m.rms, (m.frames / 16000) * 1000);
     if (silent !== s.silent) {
       s.silent = silent;
       this.events.silent(s.id, silent);

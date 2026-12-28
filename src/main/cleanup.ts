@@ -13,6 +13,7 @@ const HEAL_MS = 30_000;
 
 export class Cleanup {
   readonly servers: Record<CleanupModel, LlamaServer>;
+  private readonly healTimer: ReturnType<typeof setInterval>;
   private idleTimer?: ReturnType<typeof setTimeout>;
   /** Stopped on purpose (battery idle, a download, quit): the background check leaves the servers alone until the next sync. */
   private parked = false;
@@ -27,7 +28,7 @@ export class Cleanup {
     private readonly adopt?: (pid: number) => void,
   ) {
     this.servers = this.makeServers();
-    setInterval(() => this.heal(), HEAL_MS).unref();
+    this.healTimer = setInterval(() => this.heal(), HEAL_MS).unref();
   }
 
   private makeServers(): Record<CleanupModel, LlamaServer> {
@@ -167,6 +168,11 @@ export class Cleanup {
       this.parked = true;
       for (const s of Object.values(this.servers)) s.stop();
     }, min * 60_000);
+  }
+
+  dispose(): void {
+    clearInterval(this.healTimer);
+    this.stopAll();
   }
 
   stopAll(): void {

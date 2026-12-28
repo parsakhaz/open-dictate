@@ -14,6 +14,12 @@ const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dictate-cli spaces-'));
 const entry = path.join(dir, 'dictate-cli.js');
 let server: AgentServer;
 let hub: AgentHub;
+it('skips malformed JSON and propagates errors from a valid message consumer', () => {
+  const read = lineReader(() => { throw new Error('consumer failed'); });
+  read('bad json\n');
+  expect(() => read('{}\n')).toThrow('consumer failed');
+});
+
 it('preserves Unicode when the local stream splits a multibyte character', () => {
   const values: unknown[] = [];
   const read = lineReader((value) => values.push(value));
@@ -103,6 +109,11 @@ function cli(args: string[], stdin = '', extra: Record<string, string> = {}) {
     child.stdin.end(stdin);
   });
 }
+it.each(['doctor', 'status'])('%s reports the app’s request lifetime', async (command) => {
+  const { value } = await cli([command, '--json']);
+  expect(value).toMatchObject({ retention: 'profile', restart: expect.stringContaining('survive app restarts') });
+});
+
 it('creates without waiting, answers after process exit and returns the full result repeatedly', async () => {
   const content = { question: 'Unicode 雪 $ ` "\nnext', choices: ['Blue'] };
   const file = path.join(dir, 'quoted 雪 args.json');

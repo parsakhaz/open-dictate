@@ -10,11 +10,13 @@ export class SttLink<W> {
   constructor(private readonly connect: (worker: W) => void) {}
 
   setWorker(worker: W | undefined): void {
+    if (this.worker === worker) return;
     this.worker = worker;
     this.link();
   }
 
   pillReady(): void {
+    if (this.ready) return;
     this.ready = true;
     this.link();
   }

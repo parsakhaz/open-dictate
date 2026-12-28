@@ -81,6 +81,32 @@ function setup(over: Partial<UpdaterDeps> = {}) {
 }
 
 describe('Updater', () => {
+  it('ignores late download events after automatic updates are disabled', async () => {
+    const { u, c, engine, setEnabled } = setup();
+    engine.next = () => engine.emit('available', '0.3.0');
+    await u.check();
+    setEnabled(false);
+    u.setEnabled(false);
+    engine.emit('progress', 80);
+    engine.emit('downloaded', '0.3.0');
+    expect(u.state.status).toBe('disabled');
+    engine.emit('error', 'offline');
+    expect(u.state.status).toBe('disabled');
+    await c.advance(11 * MIN);
+    expect(engine.installs).toBe(0);
+  });
+
+  it('drops the old release lookup when updates are turned off and back on', async () => {
+    const { u, setEnabled } = setup({ mode: 'notify', latestRelease: async () => ({ tag: 'dictate-v0.3.0', url: 'x' }) });
+    const check = u.check();
+    setEnabled(false);
+    u.setEnabled(false);
+    setEnabled(true);
+    u.setEnabled(true);
+    await check;
+    expect(u.state.status).toBe('idle');
+  });
+
   it('checks a minute after start, then daily', async () => {
     const { u, c, engine } = setup();
     u.start();
@@ -132,6 +158,15 @@ describe('Updater', () => {
     expect(engine.installs).toBe(0);
     await c.advance(8 * MIN);
     expect(engine.installs).toBe(1);
+  });
+
+  it('still allows an explicit check while scheduled checks are disabled', async () => {
+    const { u, setEnabled, engine } = setup();
+    setEnabled(false);
+    u.setEnabled(false);
+    engine.next = () => engine.emit('none');
+    await u.check();
+    expect(u.state.status).toBe('up-to-date');
   });
 
   it('turned off: no checks and no install; turned on again: checks', async () => {

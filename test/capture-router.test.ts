@@ -11,6 +11,18 @@ function path(name: string, calls: string[]): CapturePath {
 }
 
 describe('CaptureRouter', () => {
+  it('stops the original native recording after a failed device switch', () => {
+    const calls: string[] = [];
+    const r = new CaptureRouter(() => path('native', calls), path('browser', calls), () => undefined);
+    const gain = { auto: false, db: 0 };
+    r.start(1, 'desk', gain);
+    r.nativeStarted(1);
+    r.switchDevice(1, 'headset', gain);
+    expect(r.nativeFailed(1, 'unavailable')).toBe(false);
+    r.stop(1);
+    expect(calls).toEqual(['native.start 1 desk 0', 'native.switch 1 headset', 'native.stop 1']);
+  });
+
   it('uses native capture when it is available, for the whole recording', () => {
     const calls: string[] = [];
     const r = new CaptureRouter(() => path('native', calls), path('browser', calls), () => undefined);

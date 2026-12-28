@@ -6,7 +6,7 @@ import { Agc, type GainSpec } from './agc';
 export const CHUNK = 1600;
 export const LEVEL_EVERY = 512;
 
-export type ChunkerOut = { type: 'chunk'; sid: number; samples: Float32Array } | { type: 'level'; sid: number; rms: number; peak: number; limited: number; gainDb: number } | { type: 'flushed'; sid: number };
+export type ChunkerOut = { type: 'chunk'; sid: number; samples: Float32Array } | { type: 'level'; sid: number; frames: number; rms: number; peak: number; limited: number; gainDb: number } | { type: 'flushed'; sid: number };
 
 export class Chunker {
   private buf = new Float32Array(CHUNK);
@@ -59,7 +59,7 @@ export class Chunker {
     this.limited += st.limited;
     this.count += ch.length;
     if (this.count >= LEVEL_EVERY) {
-      this.out({ type: 'level', sid: this.sid, rms: Math.sqrt(this.sum / this.count), peak: this.peak, limited: this.limited, gainDb: this.agc.gainDb });
+      this.out({ type: 'level', sid: this.sid, frames: this.count, rms: Math.sqrt(this.sum / this.count), peak: this.peak, limited: this.limited, gainDb: this.agc.gainDb });
       this.sum = 0;
       this.peak = 0;
       this.limited = 0;
