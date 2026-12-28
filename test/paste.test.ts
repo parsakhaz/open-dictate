@@ -3,11 +3,13 @@ import { HistoryStore } from '../src/core/history';
 import { type ClipboardPort, PasteSink } from '../src/main/paste';
 import { finishDictation, type OutputSink, withTrailingSpace } from '../src/main/pipeline';
 
-function setup(opts: { snapshotFails?: boolean; writeFails?: boolean; caret?: boolean | (() => boolean | undefined); noTextField?: boolean; sent?: number } = {}) {
+function setup(opts: { snapshotFails?: boolean; writeFails?: boolean; caret?: boolean | (() => boolean | undefined); noTextField?: boolean; sent?: number; focusLostAfter?: string; held?: boolean; copyDuringWait?: string } = {}) {
   let board = 'OLD';
+  let version = 0;
   const calls: string[] = [];
   const writes: string[] = [];
   const clipboard: ClipboardPort = {
+    version: () => version,
     snapshot: async () => {
       calls.push('snapshot');
       if (opts.snapshotFails) throw new Error('clipboard busy');
@@ -41,15 +43,59 @@ function setup(opts: { snapshotFails?: boolean; writeFails?: boolean; caret?: bo
         return true;
       },
     },
-    target: { foreground: () => 42, noTextField: () => !!opts.noTextField, hasCaret: () => (typeof opts.caret === 'function' ? opts.caret() : opts.caret ?? true) },
-    modifiersDown: () => false,
+    target: { foreground: () => opts.focusLostAfter && calls.includes(opts.focusLostAfter) ? 99 : 42, noTextField: () => !!opts.noTextField, hasCaret: () => (typeof opts.caret === 'function' ? opts.caret() : opts.caret ?? true) },
+    modifiersDown: () => !!opts.held,
     log: () => undefined,
-    sleep: async (ms) => void (vi.isFakeTimers() && vi.advanceTimersByTime(ms)),
+    sleep: async (ms) => {
+      if (opts.copyDuringWait) {
+        board = opts.copyDuringWait;
+        version++;
+      }
+      if (vi.isFakeTimers()) vi.advanceTimersByTime(ms);
+    },
   });
   return { sink, calls, writes, board: () => board };
 }
 
 describe('PasteSink', () => {
+  it('leaves the clipboard and keyboard alone for blank text', async () => {
+    const t = setup();
+    await t.sink.deliver(' \n', 'paste', { enter: true });
+    await t.sink.deliver('', 'clipboard');
+    expect(t.calls).toEqual([]);
+  });
+
+  it('keeps the words for manual paste if a modifier is still down after the wait', async () => {
+    const t = setup({ held: true });
+    expect(await t.sink.deliver('hello', 'paste')).toMatchObject({ pasted: false, copied: true });
+    expect(t.board()).toBe('hello');
+  });
+
+  it('keeps a newer copy made while a modifier was held', async () => {
+    const t = setup({ held: true, copyDuringWait: 'NEW' });
+    expect(await t.sink.deliver('hello', 'paste')).toMatchObject({ pasted: false, copied: false });
+    expect(t.board()).toBe('NEW');
+    expect(t.calls).toEqual([]);
+  });
+
+  it('keeps a queued delivery from sending text or Enter to a newly focused app', async () => {
+    const t = setup({ focusLostAfter: 'ctrl+v' });
+    const first = t.sink.deliver('one', 'paste');
+    const second = t.sink.deliver('two', 'paste', { enter: true });
+    expect(await first).toMatchObject({ pasted: true });
+    expect(await second).toMatchObject({ pasted: false, copied: false });
+    expect(t.board()).toBe('OLD');
+    expect(t.calls).not.toContain('enter');
+  });
+
+  it('does not paste or type into a different app after waiting for the clipboard', async () => {
+    for (const writeFails of [false, true]) {
+      const t = setup({ focusLostAfter: 'write', writeFails });
+      expect(await t.sink.deliver('hello', 'paste')).toMatchObject({ pasted: false, copied: !writeFails });
+      expect(t.calls).toEqual(['snapshot', 'write']);
+    }
+  });
+
   it('pastes into a text field and puts the old clipboard back', async () => {
     const t = setup();
     expect(await t.sink.deliver('hello', 'paste')).toEqual({ pasted: true, copied: false, confirmed: true });
@@ -139,6 +185,12 @@ describe('PasteSink keeps dictations out of clipboard history and the cloud (B1)
 });
 
 describe('PasteSink presses Enter after the text ("press enter", B8)', () => {
+  it('skips Enter if the foreground app changed after the paste', async () => {
+    const t = setup({ focusLostAfter: 'ctrl+v' });
+    expect(await t.sink.deliver('hello', 'paste', { enter: true })).toMatchObject({ pasted: true, entered: false });
+    expect(t.calls).toEqual(['snapshot', 'write', 'ctrl+v', 'restore']);
+  });
+
   it('after the paste has landed and the clipboard is back', async () => {
     const t = setup();
     expect(await t.sink.deliver('hello', 'paste', { enter: true })).toMatchObject({ pasted: true, entered: true });

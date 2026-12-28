@@ -1,6 +1,37 @@
 // The real clipboard: dictate's text carries Windows' privacy formats (B1). It replaces whatever is on the
 // clipboard, so it runs only with DICTATE_CLIPBOARD_TESTS=1 (set in CI), never by default on someone's PC.
-import { beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
+
+it('leaves a new copy intact when Windows grants clipboard access after a retry', async () => {
+  let version = 1;
+  const empty = vi.fn();
+  const close = vi.fn();
+  const api: Record<string, () => unknown> = {
+    CreateWindowExW: () => 1,
+    GetClipboardSequenceNumber: () => version,
+    OpenClipboard: () => {
+      if (version === 2) return true;
+      version = 2;
+      return false;
+    },
+    GetLastError: () => 5,
+    EmptyClipboard: empty,
+    CloseClipboard: close,
+  };
+  vi.doMock('koffi', () => ({ default: {
+    load: () => ({ func: (_abi: string, name: string) => api[name] }),
+    struct: vi.fn(), union: vi.fn(), pointer: vi.fn(), out: vi.fn(), inout: vi.fn(),
+  } }));
+  try {
+    const { writeClipboardText } = await import('../src/native/win32');
+    await expect(writeClipboardText('hello', { history: false })).rejects.toThrow();
+    expect(empty).not.toHaveBeenCalled();
+    expect(close).toHaveBeenCalledOnce();
+  } finally {
+    vi.doUnmock('koffi');
+    vi.resetModules();
+  }
+});
 
 async function nativeClipboard() {
   const { default: koffi } = await import('koffi');

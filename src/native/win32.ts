@@ -276,6 +276,8 @@ export function killWithUs(pid: number): boolean {
 // ---------- clipboard text that stays on this PC ----------
 
 const OpenClipboard = user32.func('__stdcall', 'OpenClipboard', 'bool', ['intptr']);
+const GetClipboardSequenceNumber = user32.func('__stdcall', 'GetClipboardSequenceNumber', 'uint32', []);
+export const clipboardVersion = (): number => GetClipboardSequenceNumber();
 const CloseClipboard = user32.func('__stdcall', 'CloseClipboard', 'bool', []);
 const EmptyClipboard = user32.func('__stdcall', 'EmptyClipboard', 'bool', []);
 const SetClipboardData = user32.func('__stdcall', 'SetClipboardData', 'intptr', ['uint32', 'intptr']);
@@ -323,6 +325,7 @@ function setData(fmt: number, data: Buffer): void {
  * it is written here. Retries for about 200 ms while another app has the clipboard open.
  */
 export async function writeClipboardText(text: string, opts: { history: boolean }): Promise<void> {
+  const before = clipboardVersion();
   // A message-only window owns the clipboard: with no owner, SetClipboardData fails after EmptyClipboard.
   if (!clipOwner) clipOwner = Number(CreateWindowExW(0, 'STATIC', 'dictate-clipboard', 0, 0, 0, 0, 0, HWND_MESSAGE, 0, 0, 0));
   if (!clipOwner) throw new Error(`cannot create the clipboard window (${GetLastError()})`);
@@ -331,6 +334,8 @@ export async function writeClipboardText(text: string, opts: { history: boolean 
     await new Promise((r) => setTimeout(r, 20));
   }
   try {
+    // Another app may have finished copying while we waited for the lock.
+    if (!opts.history && clipboardVersion() !== before) throw new Error('clipboard changed while busy');
     if (!EmptyClipboard()) throw new Error(`EmptyClipboard failed (${GetLastError()})`);
     setData(CF_UNICODETEXT, Buffer.from(`${text}\0`, 'utf16le'));
     const no = Buffer.alloc(4); // a DWORD 0: "no"

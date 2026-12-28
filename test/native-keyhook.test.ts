@@ -45,7 +45,7 @@ describe('portable keyboard hook', () => {
     const keys: string[] = [];
     const hook = new PortableKeyHook(source, (e) => e.type === 'key' && keys.push(`${e.vk.toString(16)} ${e.down ? 'down' : 'up'}`));
     hook.start();
-    return { now, keys, down: (keycode: number) => source.emit('keydown', { keycode }), up: (keycode: number) => source.emit('keyup', { keycode }) };
+    return { hook, now, keys, down: (keycode: number) => source.emit('keydown', { keycode }), up: (keycode: number) => source.emit('keyup', { keycode }) };
   }
 
   it("ignores exactly the keys Dictate posted for its Mac paste, and none of the person's", () => {
@@ -128,6 +128,15 @@ describe('portable keyboard hook', () => {
       h.down(X.rightCtrl);
       expect(h.keys).toEqual(['41 down', '41 up', 'a3 down']);
     });
+  });
+
+  it('recognizes a fresh modifier press after both releases were lost during sleep', () => {
+    const h = hooked();
+    h.down(SCAN.leftShift);
+    h.down(SCAN.rightShift);
+    h.hook.send({ type: 'clear' });
+    h.down(SCAN.leftShift);
+    expect(h.keys.at(-1)).toBe('a0 down');
   });
 
   it('hears a Shift let go while the other is held, which libuiohook reports as a second press on macOS', () => {

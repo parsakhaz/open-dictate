@@ -286,7 +286,7 @@ const report = (d: capture.DeviceList) => dictate.send('dictate:devices', d);
 dictate.on('dictate:enumerate', async () => report(await capture.devices()));
 capture.watchDevices(report);
 
-void capture.prepare().then(async () => {
-  report(await capture.devices());
-  dictate.send('dictate:pill-ready');
-});
+// The recognizer port can arrive as soon as the listeners are installed, even if audio setup needs a retry.
+dictate.send('dictate:pill-ready');
+void capture.prepare().catch((err) => dictate.send('dictate:renderer-error', 'pill', String(err)));
+void capture.devices().then(report);

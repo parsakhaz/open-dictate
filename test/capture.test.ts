@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { type CaptureBackend, CaptureController, type CaptureEvents, type MicStream, type SttMsg, type WorkletMsg } from '../src/core/capture';
 import { CHUNK, Chunker, type ChunkerOut, LEVEL_EVERY } from '../src/core/chunker';
 
@@ -71,10 +71,92 @@ function harness(opts: { openDelay?: number; failOpen?: (deviceId: string | null
   ctrl = new CaptureController(backend, ev);
   /** Pushes `n` samples of value `v` through the worklet, as the audio thread would. */
   const audio = (v: number, n: number) => chunker.push(new Float32Array(n).fill(v));
-  return { ctrl, stt, frames, streams, events, audio, isSuspended: () => suspended };
+  return { ctrl, backend, stt, frames, streams, events, audio, isSuspended: () => suspended };
 }
 
+it('releases failed browser audio contexts and retries worklet loading', async () => {
+  const close = vi.fn(async () => undefined);
+  vi.stubGlobal('window', { addEventListener() {} });
+  vi.stubGlobal('location', { pathname: '/pill.html' });
+  vi.stubGlobal('AudioContext', class {
+    audioWorklet = { addModule: async () => { throw new Error('worklet unavailable'); } };
+    close = close;
+  });
+  try {
+    const capture = await import('../src/renderer/capture');
+    await expect(capture.prepare()).rejects.toThrow('worklet unavailable');
+    await expect(capture.prepare()).rejects.toThrow('worklet unavailable');
+    expect(close).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it('stops a mic that cannot connect and recovers from a closed audio context on the next press', async () => {
+  vi.resetModules();
+  const send = vi.fn();
+  const tracks: { stop: ReturnType<typeof vi.fn> }[] = [];
+  const getUserMedia = async () => {
+    const track = { stop: vi.fn(), addEventListener() {} };
+    tracks.push(track);
+    return { getTracks: () => [track], getAudioTracks: () => [track] };
+  };
+  vi.stubGlobal('window', { addEventListener() {}, dictate: { send } });
+  vi.stubGlobal('location', { pathname: '/pill.html' });
+  vi.stubGlobal('navigator', { mediaDevices: { getUserMedia } });
+  vi.stubGlobal('AudioWorkletNode', class {
+    port = { postMessage() {} };
+    connect() { return this; }
+  });
+  vi.stubGlobal('AudioContext', class {
+    state = 'suspended';
+    audioWorklet = { addModule: async () => undefined };
+    createGain() { return { gain: {} }; }
+    createMediaStreamSource() {
+      if (tracks.length === 1) throw new Error('no audio track');
+      return { connect() {}, disconnect() {} };
+    }
+    async suspend() {}
+    async resume() {
+      if (tracks.length === 2) this.state = 'closed';
+      if (this.state === 'closed') throw new Error('context closed');
+    }
+  });
+  try {
+    const capture = await import('../src/renderer/capture');
+    await capture.start(1, 'preferred', FLAT);
+    expect.soft(tracks[0].stop).toHaveBeenCalledOnce();
+    expect(tracks[1].stop).toHaveBeenCalledOnce();
+    await capture.start(2, null, FLAT);
+    expect(send).toHaveBeenCalledWith('dictate:capture-started', expect.objectContaining({ id: 2 }));
+    await capture.cancel(2);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
 describe('CaptureController', () => {
+  it('reports an audio graph setup failure and accepts another recording', async () => {
+    const h = harness();
+    const prepare = h.backend.prepare;
+    h.backend.prepare = async () => { throw new Error('worklet unavailable'); };
+    await h.ctrl.start(1, null, FLAT);
+    expect(h.events).toEqual(['error:1:worklet unavailable']);
+    h.backend.prepare = prepare;
+    await h.ctrl.start(2, null, FLAT);
+    await h.ctrl.stop(2);
+    expect(h.stt).toEqual(['begin:2', 'end:2']);
+  });
+
+  it('closes the mic and cancels recognition if audio cannot resume', async () => {
+    const h = harness();
+    h.backend.resume = async () => { throw new Error('audio interrupted'); };
+    await h.ctrl.start(1, null, FLAT);
+    expect(h.streams[0].stopped).toBe(true);
+    expect(h.stt).toEqual(['begin:1', 'cancel:1']);
+    expect(h.events).toEqual(['error:1:audio interrupted']);
+  });
+
   it('runs a recording: begin, frames, flushed tail, end, mic closed', async () => {
     const h = harness();
     await h.ctrl.start(1, 'boya', FLAT);

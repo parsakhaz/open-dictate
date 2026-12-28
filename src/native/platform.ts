@@ -92,6 +92,7 @@ export function platformCapabilities(): PlatformCapabilities {
   };
 }
 
+export const clipboardVersion = (): number | undefined => nativeDesktop().clipboardVersion?.();
 export const foregroundWindow = (): number => platformCapabilities().targetTracking ? nativeDesktop().foregroundWindow() : 0;
 export const isWindow = (target: number): boolean => platformCapabilities().targetTracking && nativeDesktop().isWindow(target);
 export const setForeground = (target: number): boolean => platformCapabilities().targetTracking && nativeDesktop().setForeground(target);

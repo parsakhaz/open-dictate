@@ -127,7 +127,7 @@ interface Job {
 export class LiveCleanup {
   private readonly jobs: Job[] = [];
   private queue: Promise<unknown> = Promise.resolve();
-  private cancelled = false;
+  private readonly release = new AbortController();
   private redone = 0;
 
   constructor(private readonly run: PieceRunner) {}
@@ -146,7 +146,7 @@ export class LiveCleanup {
     for (const span of spans) {
       const job: Job = { span, ctrl: new AbortController(), dropped: false, result: Promise.resolve(null) };
       job.result = this.queue.then(async () => {
-        if (job.dropped || this.cancelled) return null;
+        if (job.dropped || this.release.signal.aborted) return null;
         const r = await this.run(span.raw, this.contextBefore(job), job.ctrl.signal);
         if (!job.dropped) job.done = r;
         return r;
@@ -172,7 +172,7 @@ export class LiveCleanup {
 
   /** Esc: everything stops, including requests in flight. */
   cancel(): void {
-    this.cancelled = true;
+    this.release.abort();
     for (const j of this.jobs) j.ctrl.abort();
   }
 
@@ -181,7 +181,8 @@ export class LiveCleanup {
    * the remainder with them as context, and joins the pieces with single spaces.
    */
   async finish(final: string): Promise<{ text: string; steps: StepResult[]; early: number; redone: number }> {
-    if (this.cancelled) throw new Error('cancelled');
+    const { signal } = this.release;
+    if (signal.aborted) throw new Error('cancelled');
     let keptEnd = 0;
     let mismatch = false;
     for (const j of this.jobs) {
@@ -192,15 +193,14 @@ export class LiveCleanup {
       } else keptEnd = j.span.end;
     }
     await this.queue;
-    if (this.cancelled) throw new Error('cancelled');
+    if (signal.aborted) throw new Error('cancelled');
     const kept = this.jobs.filter((j) => !j.dropped && j.done);
     const pieces = kept.map((j) => j.done!.text.trim());
     const steps = kept.flatMap((j) => j.done!.steps);
     const rest = final.slice(keptEnd).trim();
     if (rest) {
-      const ctrl = new AbortController();
-      const r = await this.run(rest, this.contextBefore(null), ctrl.signal, RELEASE_STEP_MS);
-      if (this.cancelled) throw new Error('cancelled');
+      const r = await this.run(rest, this.contextBefore(null), signal, RELEASE_STEP_MS);
+      if (signal.aborted) throw new Error('cancelled');
       pieces.push(r.text.trim());
       steps.push(...r.steps);
     }

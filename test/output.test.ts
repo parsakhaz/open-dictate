@@ -4,6 +4,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const board = vi.hoisted(() => ({
   items: [] as { types: string[]; data: Record<string, unknown>; failing?: string }[],
   text: '',
+  version: 0,
+  onRead: vi.fn(),
+  onPaste: vi.fn(),
   writes: [] as string[],
   typed: [] as string[],
   cleared: 0,
@@ -25,6 +28,7 @@ vi.mock('electron', () => {
         board.items.map((it) => ({
           types: it.types,
           getType: async (t: string) => {
+            board.onRead();
             if (t === it.failing) throw new Error('format unavailable');
             return it.data[t];
           },
@@ -50,13 +54,17 @@ vi.mock('electron', () => {
 });
 
 vi.mock('../src/native/platform', () => ({
+  clipboardVersion: () => board.version,
   caretRect: () => (board.caret ? { x: 0, y: 0, width: 1, height: 10 } : null),
   windowClass: () => board.cls,
   hasTextCaret: () => board.caret || /^(Chrome_WidgetWin_\d+|MozillaWindowClass|CASCADIA_HOSTING_WINDOW_CLASS|ConsoleWindowClass)$/.test(board.cls),
   foregroundWindow: () => 42,
   looksLikeNoTextTarget: () => false,
   windowPid: () => 1,
-  sendCtrlV: () => 4,
+  sendCtrlV: () => {
+    board.onPaste();
+    return 4;
+  },
   sendEnter: () => true,
   typeText: (t: string) => {
     board.typed.push(t);
@@ -86,6 +94,27 @@ beforeEach(() => {
 });
 
 describe('realPasteSink', () => {
+  it('types instead of overwriting a copy made while reading the previous clipboard', async () => {
+    const image = { 'image/png': new Blob(['image']) };
+    board.onRead.mockImplementationOnce(() => {
+      board.items = [{ types: ['image/png'], data: image }];
+      board.version++;
+    });
+    await sink().deliver('hello', 'paste');
+    expect(board.items[0].data).toEqual(image);
+    expect(board.typed).toEqual(['hello']);
+  });
+
+  it('preserves a newer rich copy with the same plain text as the paste', async () => {
+    const copy = { 'text/plain': 'hello', 'text/html': '<b>hello</b>' };
+    board.onPaste.mockImplementationOnce(() => {
+      board.items = [{ types: Object.keys(copy), data: copy }];
+      board.version++;
+    });
+    await sink().deliver('hello', 'paste');
+    expect(board.items[0].data).toEqual(copy);
+  });
+
   it('restores every format after pasting', async () => {
     const d = await sink().deliver('hello', 'paste');
     expect(d).toMatchObject({ pasted: true, confirmed: true });

@@ -10,6 +10,7 @@ export const RESTORE_MS = 350;
 const CARET_MS = 1000;
 
 export interface ClipboardPort {
+  version(): number | undefined;
   /** Everything on the clipboard, read out in full; rejects if it cannot be read. */
   snapshot(): Promise<unknown>;
   restore(snapshot: unknown): Promise<void>;
@@ -61,7 +62,10 @@ export class PasteSink implements OutputSink {
   }
 
   deliver(text: string, mode: OutputMode, opts: DeliverOptions = {}): Promise<Delivery> {
-    const run = this.queue.then(() => this.run(text, mode, !!opts.enter));
+    if (!text.trim()) return Promise.resolve({ pasted: false, copied: false });
+    // A previous delivery may still be waiting to restore the clipboard.
+    const fg = mode === 'clipboard' ? undefined : this.deps.target.foreground();
+    const run = this.queue.then(() => this.run(text, mode, !!opts.enter, fg));
     this.queue = run.catch(() => undefined);
     return run;
   }
@@ -81,29 +85,38 @@ export class PasteSink implements OutputSink {
     return { pasted: typed, copied: false, confirmed: typed, reason: typed ? `typed (${why})` : `${why}, and typing was blocked`, ...(enter ? { entered: typed } : {}) };
   }
 
-  private async run(text: string, mode: OutputMode, enter: boolean): Promise<Delivery> {
-    if (mode === 'clipboard') {
+  private async run(text: string, mode: OutputMode, enter: boolean, fg: number | undefined): Promise<Delivery> {
+    if (fg === undefined) {
       const copied = await this.copy(text);
       return { pasted: false, copied, reason: copied ? undefined : 'clipboard busy' };
     }
+    const before = this.deps.clipboard.version();
+    const canSend = () => !this.deps.modifiersDown() && this.deps.target.foreground() === fg;
     for (let i = 0; i < 40 && this.deps.modifiersDown(); i++) await this.sleep(25);
-    const fg = this.deps.target.foreground();
-    if (this.deps.target.noTextField(fg)) {
+    const moved = this.deps.target.foreground() !== fg;
+    if (moved && mode === 'paste') return { pasted: false, copied: false, reason: 'focus changed' };
+    const blocked = moved || this.deps.modifiersDown();
+    if (blocked || this.deps.target.noTextField(fg)) {
+      if (mode === 'paste' && this.deps.clipboard.version() !== before) return { pasted: false, copied: false, reason: 'clipboard changed' };
       const copied = await this.copy(text);
-      return { pasted: false, copied, reason: 'no text field in focus' };
+      return { pasted: false, copied, reason: blocked ? 'focus or modifiers changed' : 'no text field in focus' };
     }
     let confirmed = this.deps.target.hasCaret(fg);
     let saved: unknown;
     if (mode === 'paste') {
       try {
         saved = await this.deps.clipboard.snapshot();
+        if (this.deps.clipboard.version() !== before) throw new Error('clipboard changed during snapshot');
       } catch (err) {
         // The clipboard cannot be saved, so it must not be overwritten.
         this.deps.log('warn', `clipboard read failed (${(err as Error).message})`);
-        return this.type(text, 'clipboard unreadable', enter);
+        return canSend() ? this.type(text, 'clipboard unreadable', enter) : { pasted: false, copied: false };
       }
     }
-    if (!(await this.copy(text, mode === 'paste'))) return this.type(text, 'clipboard busy', enter);
+    const copied = await this.copy(text, mode === 'paste');
+    if (!canSend()) return { pasted: false, copied, reason: 'focus or modifiers changed' };
+    if (!copied) return this.type(text, 'clipboard busy', enter);
+    const written = this.deps.clipboard.version();
     const sent = this.deps.input.sendCtrlV();
     if (sent !== 4) {
       // Blocked (an elevated window, the secure desktop): the text stays on the clipboard.
@@ -122,8 +135,8 @@ export class PasteSink implements OutputSink {
     if (mode === 'paste') {
       await this.sleep(RESTORE_MS);
       try {
-        // Only put the old clipboard back if nothing else has replaced our text meanwhile.
-        if ((await this.deps.clipboard.readText()) === text) await this.deps.clipboard.restore(saved);
+        // A new copy can have the same text and different formatting.
+        if ((await this.deps.clipboard.readText()) === text && this.deps.clipboard.version() === written) await this.deps.clipboard.restore(saved);
       } catch (err) {
         this.deps.log('warn', `clipboard restore failed: ${(err as Error).message}`);
       }
@@ -131,6 +144,6 @@ export class PasteSink implements OutputSink {
     if (!enter) return { pasted: true, copied: mode === 'both', confirmed: true };
     // Enter only once the app has had time to take the paste, or it could send half a message.
     if (mode !== 'paste') await this.sleep(RESTORE_MS);
-    return { pasted: true, copied: mode === 'both', confirmed: true, entered: this.deps.input.sendEnter() };
+    return { pasted: true, copied: mode === 'both', confirmed: true, entered: canSend() && this.deps.input.sendEnter() };
   }
 }

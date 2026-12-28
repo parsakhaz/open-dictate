@@ -84,15 +84,20 @@ export class PortableKeyHook {
 
   send(message: ToHook): void {
     if (message.type === 'capture') this.capture = message.on;
+    if (message.type === 'clear') this.clearKeys();
+  }
+
+  private clearKeys(): void {
+    this.held.clear();
+    this.unsure.clear();
+    clearTimeout(this.timer);
   }
 
   stop(): void {
     if (!this.started) return;
     this.started = false;
     this.capture = false;
-    this.held.clear();
-    this.unsure.clear();
-    clearTimeout(this.timer);
+    this.clearKeys();
     for (const [name, listener] of this.listeners.splice(0)) this.source.removeListener(name, listener);
     this.source.stop();
   }

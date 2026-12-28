@@ -30,7 +30,8 @@ if (withCleanup) {
   fs.renameSync(llama, `${llama}.away`);
 }
 fs.mkdirSync(path.dirname(reportFile), { recursive: true });
-fs.writeFileSync(path.join(profile, 'settings.json'), JSON.stringify({ onboarded: true, cleanup: withCleanup ? 'emberon' : 'off', sounds: false, startAtLogin: false, output: 'clipboard', hotkeys: [{ keys: [0xa3] }] }));
+const tapMs = 250;
+fs.writeFileSync(path.join(profile, 'settings.json'), JSON.stringify({ onboarded: true, cleanup: withCleanup ? 'emberon' : 'off', sounds: false, startAtLogin: false, output: 'clipboard', tapMs, hotkeys: [{ keys: [0xa3] }] }));
 function durationMs(file) {
   const wav = fs.readFileSync(file);
   let rate, bytesPerSample, channels;
@@ -133,6 +134,8 @@ try {
   result.historyEntries = 1;
   fs.appendFileSync(control, 'down\n');
   await until(() => /capture 2 on .*\(browser\)/.test(readLog()), 'second real browser capture start', 10_000);
+  // A virtual audio device can decode the WAV before the key press becomes a hold.
+  await pause(tapMs);
   await until(() => /stt partial 2: recognizer activity/.test(readLog()), 'second-session audio decoded by the real recognizer', 15_000);
   fs.appendFileSync(control, 'escape\nup\n');
   await until(() => /dictation 2: cancelled with Esc while recording, kept in history/.test(readLog()) && JSON.parse(fs.readFileSync(historyFile, 'utf8')).length === 2, 'cancelled recording kept in history', 15_000);

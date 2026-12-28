@@ -18,6 +18,7 @@ export function createMacDesktop(): DesktopAdapter & { batterySaverOn(): boolean
   const selector = objc.func('sel_registerName', 'void *', ['str']);
   const message = objc.func('objc_msgSend', 'void *', ['void *', 'void *']);
   const messagePid = objc.func('objc_msgSend', 'int', ['void *', 'void *']);
+  const messageInteger = objc.func('objc_msgSend', 'intptr', ['void *', 'void *']);
   const messageWithPid = objc.func('objc_msgSend', 'void *', ['void *', 'void *', 'int']);
   const activate = objc.func('objc_msgSend', 'bool', ['void *', 'void *', 'uint64']);
   const messageBool = objc.func('objc_msgSend', 'bool', ['void *', 'void *']);
@@ -84,6 +85,7 @@ export function createMacDesktop(): DesktopAdapter & { batterySaverOn(): boolean
     }
   }
   return {
+    clipboardVersion: () => Number(messageInteger(message(cls('NSPasteboard'), selector('generalPasteboard')), selector('changeCount'))),
     listeningAllowed: () => canListen(),
     postingAllowed: () => canPost(),
     requestListening: () => requestListen(),

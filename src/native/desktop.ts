@@ -2,6 +2,8 @@ export interface CaretRect { x: number; y: number; width: number; height: number
 
 /** Target IDs are opaque and session-local: HWND on Windows, X11 Window ID, application PID on macOS. */
 export interface DesktopAdapter {
+  /** System clipboard change counter on platforms that restore after a paste. */
+  clipboardVersion?(): number;
   foregroundWindow(): number;
   isWindow(target: number): boolean;
   setForeground(target: number): boolean;
